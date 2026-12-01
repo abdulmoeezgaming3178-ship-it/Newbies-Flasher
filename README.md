@@ -2,7 +2,7 @@
 
 **Flashing Script By Mehraan**
 
-Automated GitHub Actions pipeline powered by **RapidFlasher** (native Rust multi-threaded ARM64 `update-binary`) and latest static Android partition tools to turn any `imgs.zip` link into a fast recovery-flashable ZIP and upload it directly to Gofile.
+Automated GitHub Actions pipeline powered by **RapidFlasher** (native Rust multi-threaded ARM64 `update-binary`) and latest static Android partition tools to turn any `imgs.zip` link into a fast recovery-flashable ZIP and upload it directly to Gofile (or Google Drive via Secrets).
 
 ## How to Build a Flashable ZIP (GitHub Actions)
 
@@ -16,17 +16,20 @@ Automated GitHub Actions pipeline powered by **RapidFlasher** (native Rust multi
    - **Maintainer**: Maintainer name shown in recovery.
    - **Zst Compression**: `0` = raw/no zstd, `1` = fastest, `3` = fast default, `19` = max compression.
    - **Zip Compression**: `0` = fastest (store), `1`-`9` = deflate non-`.zst` files (`.zst` files are never re-compressed).
-4. Run the workflow — it downloads `imgs.zip` via 16-connection `aria2c`, extracts with multi-threaded `7z`, builds the RapidFlasher `flashable.zip` with `zstd -T0`, uploads directly to **Gofile**, and prints the download link in the workflow summary.
+   - **Upload Destination**: `auto` (default — uses Google Drive if `RCLONE_CONF` secret is set, otherwise Gofile), `gofile`, or `gdrive`.
+4. Run the workflow — it downloads `imgs.zip` via 16-connection `aria2c`, extracts with multi-threaded `7z`, builds the RapidFlasher `flashable.zip` with `zstd -T0`, uploads directly to **Gofile** (or **Google Drive** when configured in Secrets), and prints the download link in the workflow summary.
 
-*(Optional)* Add `GOFILE_TOKEN` and `GOFILE_FOLDER_ID` as repository secrets if you want uploads tied to a specific Gofile account/folder. No secrets are required by default.
+*(Optional)* **Upload Destination Secrets:**
+- **Default (no secrets):** Uploads automatically to **Gofile** (optionally set `GOFILE_TOKEN` / `GOFILE_FOLDER_ID` to tie uploads to your Gofile account/folder).
+- **Google Drive (via Secrets):** Add `RCLONE_CONF` (contents of your `rclone.conf` from `rclone config`) in **Settings → Secrets and variables → Actions** to automatically upload to **Google Drive** (`128 MiB` chunked upload + auto share link). Optionally set `GDRIVE_FOLDER_ID` (target folder ID or URL), `GDRIVE_PATH` (subfolder path), or `GDRIVE_REMOTE` (remote name if you have multiple remotes). You can still force `gofile` or `gdrive` per run via the **Upload Destination** input.
 
 ## Repository Layout
 
-- `.github/workflows/build-flashable.yml` — Main workflow to download, extract, build, and upload `flashable.zip` to Gofile.
+- `.github/workflows/build-flashable.yml` — Main workflow to download, extract, build, and upload `flashable.zip` to Gofile or Google Drive.
 - `.github/workflows/update-tools.yml` — One-click workflow to rebuild the upgraded Rust RapidFlasher `update-binary` and refresh static upstream binaries.
 - `rapidflasher/` — Native Rust ARM64 `update-binary` source (multi-threaded buffered writing, direct ZSTD/GZIP/Sparse flashing, dynamic partitions via `lptools`, universal `/dev/block/by-name` resolution).
 - `template/` — Prebuilt ARM64 `update-binary` and ARM64 static `lpdump`/`lpmake`/`lptools`.
-- `scripts/` — `download.sh`, `build-flashable.sh`, and `upload-gofile.sh`.
+- `scripts/` — `download.sh`, `gofile_helper.py`, `build-flashable.sh`, `upload-gofile.sh`, and `upload-gdrive.sh`.
 - `bin/` — Latest static Linux `x86_64` host tools + ARM64 static `zstd-arm64`.
 
 ## Bundled Static Tools

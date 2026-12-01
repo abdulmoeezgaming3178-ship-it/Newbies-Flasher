@@ -69,5 +69,6 @@ if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
         echo "file_name=${FILE_NAME}"
         echo "file_size=${FILE_SIZE}"
         echo "file_md5=${FILE_MD5}"
+        echo "upload_host=Gofile"
     } >> "$GITHUB_OUTPUT"
 fi

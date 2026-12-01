@@ -34,6 +34,15 @@ on:
         required: true
         default: "0"
         type: string
+      upload_target:
+        description: "Upload Destination (auto = Google Drive if RCLONE_CONF secret is set, else Gofile)"
+        required: false
+        default: "auto"
+        type: choice
+        options:
+          - auto
+          - gofile
+          - gdrive
 
 jobs:
   build:
@@ -150,14 +159,25 @@ jobs:
 
           echo "zip_path=${OUT_ZIP}" >> "$GITHUB_OUTPUT"
 
-      - name: Upload to Gofile
+      - name: Upload flashable.zip
         id: upload
         env:
+          UPLOAD_TARGET: ${{ inputs.upload_target || 'auto' }}
+          RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
+          GDRIVE_FOLDER_ID: ${{ secrets.GDRIVE_FOLDER_ID }}
+          GDRIVE_REMOTE: ${{ secrets.GDRIVE_REMOTE }}
+          GDRIVE_PATH: ${{ secrets.GDRIVE_PATH }}
           GOFILE_TOKEN: ${{ secrets.GOFILE_TOKEN }}
           GOFILE_FOLDER_ID: ${{ secrets.GOFILE_FOLDER_ID }}
         run: |
           set -euo pipefail
-          ./scripts/upload-gofile.sh "${{ steps.build.outputs.zip_path }}"
+          ZIP_PATH="${{ steps.build.outputs.zip_path }}"
+
+          if [[ "$UPLOAD_TARGET" == "gdrive" ]] || [[ "$UPLOAD_TARGET" == "auto" && -n "${RCLONE_CONF:-}" ]]; then
+            ./scripts/upload-gdrive.sh "$ZIP_PATH"
+          else
+            ./scripts/upload-gofile.sh "$ZIP_PATH"
+          fi
 
       - name: Write build summary
         env:
@@ -167,6 +187,7 @@ jobs:
           MAINTAINER: ${{ inputs.maintainer }}
           ZST_LEVEL: ${{ inputs.zst_compression }}
           ZIP_LEVEL: ${{ inputs.zip_compression }}
+          UPLOAD_HOST: ${{ steps.upload.outputs.upload_host }}
           DL_URL: ${{ steps.upload.outputs.download_url }}
           FILE_NAME: ${{ steps.upload.outputs.file_name }}
           FILE_SIZE: ${{ steps.upload.outputs.file_size }}
@@ -186,5 +207,5 @@ jobs:
             echo "| **Zip Compression** | \`-${ZIP_LEVEL}\` |"
             echo "| **File** | \`${FILE_NAME}\` (${HUMAN_SIZE}) |"
             echo "| **MD5** | \`${FILE_MD5}\` |"
-            echo "| **Gofile Download** | ${DL_URL} |"
+            echo "| **${UPLOAD_HOST:-Download} Link** | ${DL_URL} |"
           } >> "$GITHUB_STEP_SUMMARY"
