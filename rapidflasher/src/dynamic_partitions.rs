@@ -118,6 +118,35 @@ fn reclaim_unused_oem_partitions(ui: &mut RecoveryUI, tool: &str, keep: &HashMap
     Ok(true)
 }
 
+fn ensure_recovery_logical_placeholders(tool: &str) {
+    let Ok(contents) = fs::read_to_string("/etc/twrp.flags") else {
+        return;
+    };
+    let slot = get_active_slot_suffix().unwrap_or_default();
+
+    for line in contents.lines() {
+        let trimmed = line.split('#').next().unwrap_or("").trim();
+        if trimmed.is_empty() || !trimmed.contains(";logical") {
+            continue;
+        }
+        let Some(first) = trimmed.split_whitespace().next() else {
+            continue;
+        };
+        let base = first.trim_start_matches('/');
+        if base.is_empty() || base.ends_with("_image") {
+            continue;
+        }
+        let part = format!("{}{}", base, slot);
+        if !Path::new(&format!("/dev/block/mapper/{}", part)).exists() {
+            let _ = Command::new(tool)
+                .args(["create", &part, "4096"])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+}
+
 fn incremental_update(ui: &mut RecoveryUI, ops: &OpList) -> Result<()> {
     let tool = "/tmp/lptools/lptools";
 
@@ -216,6 +245,8 @@ fn incremental_update(ui: &mut RecoveryUI, ops: &OpList) -> Result<()> {
             bail!("Logical partition device missing after create/map: {}", mapper_path);
         }
     }
+
+    ensure_recovery_logical_placeholders(tool);
 
     Ok(())
 }
