@@ -11,7 +11,7 @@ FILE_PATH="$1"
 [[ -f "$FILE_PATH" ]] || { echo "Error: File not found: $FILE_PATH" >&2; exit 1; }
 [[ -n "${RCLONE_CONF:-}" ]] || { echo "Error: RCLONE_CONF secret is not set." >&2; exit 1; }
 
-log() { echo "[gdrive] $*"; }
+log() { echo "[upload-gdrive] $*"; }
 
 if ! command -v rclone >/dev/null 2>&1; then
     log "Installing latest rclone..."
@@ -61,20 +61,22 @@ fi
 
 RCLONE_ARGS=(
     "${BASE_ARGS[@]}"
+    --no-traverse
     --drive-chunk-size 128M
     --buffer-size 64M
     --transfers 1
-    --retries 3
-    --low-level-retries 5
+    --retries 5
+    --retries-sleep 10s
+    --low-level-retries 10
     --stats 15s
     --stats-one-line
 )
 
-log "Uploading ${FILE_NAME} to Google Drive (${DEST})..."
-rclone copy "$FILE_PATH" "$DEST" "${RCLONE_ARGS[@]}"
-
 LINK_TARGET="${DEST}/${FILE_NAME}"
 [[ "$DEST" == "${REMOTE}:" ]] && LINK_TARGET="${REMOTE}:${FILE_NAME}"
+
+log "Uploading ${FILE_NAME} to Google Drive (${LINK_TARGET})..."
+rclone copyto "$FILE_PATH" "$LINK_TARGET" "${RCLONE_ARGS[@]}"
 
 DOWNLOAD_URL="$(rclone link "$LINK_TARGET" "${BASE_ARGS[@]}" 2>/dev/null || true)"
 if [[ -z "$DOWNLOAD_URL" ]]; then
