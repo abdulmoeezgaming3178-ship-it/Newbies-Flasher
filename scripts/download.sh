@@ -47,13 +47,16 @@ aria2_fetch() {
 
 case "$URL" in
     *gofile.io/d/*)
-        log "Detected Gofile link, resolving direct download URL..."
+        log "Detected Gofile link, resolving download URL via Gofile API..."
         CONTENT_ID="$(echo "$URL" | sed -E 's|.*gofile\.io/d/([^/?#]+).*|\1|')"
-        TOKEN="$(curl -fsSL -X POST "https://api.gofile.io/accounts" | jq -r '.data.token')"
-        [[ -n "$TOKEN" && "$TOKEN" != "null" ]] || { echo "Failed to obtain Gofile guest token" >&2; exit 1; }
+        TOKEN="${GOFILE_TOKEN:-}"
+        if [[ -z "$TOKEN" ]]; then
+            echo "Error: Downloading from a Gofile folder link requires a Gofile API token (set the GOFILE_TOKEN repository secret), or use a direct/Pixeldrain/GDrive/MediaFire/SourceForge/GitHub link." >&2
+            exit 1
+        fi
         CONTENT_JSON="$(curl -fsSL \
             -H "Authorization: Bearer ${TOKEN}" \
-            "https://api.gofile.io/contents/${CONTENT_ID}?wt=4fd6sg89d7s6")"
+            "https://api.gofile.io/contents/${CONTENT_ID}")"
         DIRECT_URL="$(echo "$CONTENT_JSON" | jq -r '
             [.data.children | to_entries[].value | select(.type == "file")]
             | sort_by(.size) | reverse | .[0].link // empty

@@ -48,6 +48,7 @@ jobs:
       - name: Prepare runner & download IMGS archive
         env:
           IMGS_URL: ${{ inputs.imgs_url }}
+          GOFILE_TOKEN: ${{ secrets.GOFILE_TOKEN }}
         run: |
           set -euo pipefail
           chmod +x bin/* scripts/*.sh template/META-INF/com/google/android/update-binary template/META-INF/bin/lptools/*
