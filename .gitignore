@@ -3,3 +3,5 @@ rapidflasher/target/
 *.img
 *.img.zst
 .rf_stage.*
+__pycache__/
+*.pyc
