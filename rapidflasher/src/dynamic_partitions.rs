@@ -60,41 +60,80 @@ pub fn update_dynamic_partitions(
     Ok(())
 }
 
+fn create_mountable_placeholder(tool: &str, name: &str) {
+    let ok = Command::new(tool)
+        .args(["create", name, "262144"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if !ok {
+        return;
+    }
+    let dev = format!("/dev/block/mapper/{}", name);
+    if !Path::new(&dev).exists() {
+        return;
+    }
+    for bin in ["/system/bin/mke2fs", "/sbin/mke2fs", "mke2fs"] {
+        if Command::new(bin)
+            .args(["-t", "ext4", "-b", "4096", "-O", "^has_journal", "-q", "-F", &dev])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+        {
+            break;
+        }
+    }
+}
+
 fn reclaim_unused_oem_partitions(ui: &mut RecoveryUI, tool: &str, keep: &HashMap<String, String>) -> Result<bool> {
     let oem_prefixes = ["tr_", "my_", "mi_ext", "vendor_ext"];
-    let mut candidates: Vec<String> = Vec::new();
+    // Only shrink large (> 16 MiB = 32768 512-byte sectors) unused OEM partitions so
+    // tiny critical stock OEM partitions (like tr_manifest_a at 348 KB) stay untouched.
+    const MIN_RECLAIM_SECTORS: u64 = 32768;
+
+    let mut sector_totals: HashMap<String, u64> = HashMap::new();
     let super_dev = resolve_block_path("/dev/block/by-name/super");
+    let re_extent = Regex::new(r"^super:\s+\d+\s+\.\.\s+\d+:\s+(\S+)\s+\((\d+)\s+sectors\)")?;
 
     if let Ok(output) = Command::new("/tmp/lptools/lpdump").arg(&super_dev).output() {
         let stdout = String::from_utf8_lossy(&output.stdout);
         for line in stdout.lines() {
-            let trimmed = line.trim();
-            if let Some(name) = trimmed.strip_prefix("Name:") {
-                let name = name.trim().to_string();
-                if name.is_empty() || keep.contains_key(&name) {
-                    continue;
-                }
-                if oem_prefixes.iter().any(|p| name.starts_with(p)) {
-                    candidates.push(name);
-                }
+            if let Some(caps) = re_extent.captures(line.trim()) {
+                let name = caps[1].to_string();
+                let sectors: u64 = caps[2].parse().unwrap_or(0);
+                *sector_totals.entry(name).or_insert(0) += sectors;
             }
         }
     }
+
+    let mut candidates: Vec<String> = sector_totals
+        .into_iter()
+        .filter(|(name, sectors)| {
+            *sectors > MIN_RECLAIM_SECTORS
+                && !keep.contains_key(name)
+                && oem_prefixes.iter().any(|p| name.starts_with(p))
+        })
+        .map(|(name, _)| name)
+        .collect();
+    candidates.sort();
 
     if candidates.is_empty() {
         return Ok(false);
     }
 
-    // Track which OEM partitions were mapped at recovery boot so we can leave 4KB
-    // mapped placeholders behind; otherwise TWRP/OrangeFox Format Data aborts in
-    // Unmap_Super_Devices() when it tries to unmap a deleted partition.
+    // Track which OEM partitions were mapped at recovery boot so we leave valid 256KB
+    // mountable ext4 placeholders behind (keeps both first-stage mount and recovery Format Data happy).
     let was_mapped: Vec<String> = candidates
         .iter()
         .filter(|name| Path::new(&format!("/dev/block/mapper/{}", name)).exists())
         .cloned()
         .collect();
 
-    ui.ui_print("- Insufficient free space in super, shrinking unused OEM partitions...")?;
+    ui.ui_print("- Insufficient free space in super, shrinking large unused OEM partitions...")?;
     for name in &candidates {
         let _ = Command::new(tool)
             .args(["unmap", name])
@@ -109,11 +148,7 @@ fn reclaim_unused_oem_partitions(ui: &mut RecoveryUI, tool: &str, keep: &HashMap
     }
 
     for name in &was_mapped {
-        let _ = Command::new(tool)
-            .args(["create", name, "4096"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        create_mountable_placeholder(tool, name);
     }
     Ok(true)
 }
@@ -138,11 +173,7 @@ fn ensure_recovery_logical_placeholders(tool: &str) {
         }
         let part = format!("{}{}", base, slot);
         if !Path::new(&format!("/dev/block/mapper/{}", part)).exists() {
-            let _ = Command::new(tool)
-                .args(["create", &part, "4096"])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
+            create_mountable_placeholder(tool, &part);
         }
     }
 }
