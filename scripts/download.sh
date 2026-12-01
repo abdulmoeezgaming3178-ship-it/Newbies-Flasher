@@ -102,7 +102,12 @@ case "$URL" in
             log "Installing gdown..."
             python3 -m pip install --quiet --no-cache-dir gdown
         fi
-        gdown --fuzzy "$URL" -O "$OUT"
+        FILE_ID="$(echo "$URL" | sed -nE 's|.*/d/([A-Za-z0-9_-]+).*|\1|p; s|.*[?&]id=([A-Za-z0-9_-]+).*|\1|p' | head -n 1)"
+        if [[ -n "$FILE_ID" ]]; then
+            gdown "https://drive.google.com/uc?id=${FILE_ID}" -O "$OUT"
+        else
+            gdown "$URL" -O "$OUT"
+        fi
         ;;
 
     *mediafire.com/file/*)
