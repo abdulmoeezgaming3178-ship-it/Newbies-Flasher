@@ -93,9 +93,15 @@ done
 [[ "$ZIP_LEVEL" =~ ^[0-9]$ ]] \
     || die "--zip-level must be an integer between 0 and 9 (got: $ZIP_LEVEL)"
 
-for dep in zip zstd stat; do
+for dep in zstd stat; do
     command -v "$dep" >/dev/null 2>&1 || die "Required tool not found: $dep"
 done
+if ! command -v 7z >/dev/null 2>&1 && ! command -v zip >/dev/null 2>&1; then
+    die "Required archiver not found: install 7z (p7zip-full) or zip"
+fi
+
+NPROC="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)"
+BUILD_START_TS="$(date +%s)"
 
 WORK_DIR="$(cd -- "$WORK_DIR" && pwd -P)"
 mkdir -p "$(dirname "$OUTPUT_ZIP")"
@@ -137,9 +143,44 @@ unsparse_if_needed() {
     fi
 }
 
+unsparse_many() {
+    local -a sparse_list=()
+    local img
+    for img in "$@"; do
+        if is_sparse_img "$img"; then
+            sparse_list+=("$img")
+        fi
+    done
+    (( ${#sparse_list[@]} > 0 )) || return 0
+
+    command -v simg2img >/dev/null 2>&1 || die "Sparse image detected (${sparse_list[0]}) but simg2img not found"
+    log "Converting ${#sparse_list[@]} sparse image(s) to raw in parallel..."
+
+    local -a pids=()
+    local running=0
+    for img in "${sparse_list[@]}"; do
+        (
+            local raw_tmp="${img}.raw.tmp"
+            simg2img "$img" "$raw_tmp"
+            mv -f "$raw_tmp" "$img"
+        ) &
+        pids+=("$!")
+        running=$((running + 1))
+        if (( running >= NPROC )); then
+            wait "${pids[0]}" || die "simg2img failed"
+            pids=("${pids[@]:1}")
+            running=$((running - 1))
+        fi
+    done
+    local pid
+    for pid in "${pids[@]}"; do
+        wait "$pid" || die "simg2img failed"
+    done
+}
+
 compress_zst() {
-    local src="$1" dst="$2"
-    local -a zargs=("-T0" "-q" "-f")
+    local src="$1" dst="$2" threads="${3:-0}"
+    local -a zargs=("-T${threads}" "-q" "-f")
     if (( ZST_LEVEL >= 20 )); then
         zargs+=("--ultra" "-${ZST_LEVEL}")
     else
@@ -282,25 +323,74 @@ exit 0
 EOF
     chmod 0755 "${STAGE_DIR}/META-INF/bin/prep_super.sh"
 
-    # Build dynamic_partitions_op_list + compress each logical partition
+    # Unsparse any sparse logical images in parallel before reading raw sizes
+    declare -a LOGICAL_SRCS=()
+    for part in "${FOUND_LOGICAL[@]}"; do
+        LOGICAL_SRCS+=("${IMG_MAP[$part]}")
+    done
+    unsparse_many "${LOGICAL_SRCS[@]}"
+
+    # Build dynamic_partitions_op_list in deterministic sorted order
     OP_LIST="${STAGE_DIR}/dynamic_partitions_op_list"
     echo "auto_detect_active_slot" > "$OP_LIST"
 
     for part in "${FOUND_LOGICAL[@]}"; do
         src="${IMG_MAP[$part]}"
-        unsparse_if_needed "$src"
         sz="$(get_size "$src")"
         LOGICAL_SIZES["$part"]="$sz"
         echo "resize ${part} ${sz}" >> "$OP_LIST"
-
-        if (( ZST_LEVEL == 0 )); then
-            fast_copy "$src" "${STAGE_DIR}/${part}.img"
-            log "Staged ${part}.img (${sz} bytes, zstd skipped)"
-        else
-            log "Compressing ${part}.img (${sz} bytes) with zstd -T0 -${ZST_LEVEL}..."
-            compress_zst "$src" "${STAGE_DIR}/${part}.img.zst"
-        fi
     done
+
+    if (( ZST_LEVEL == 0 )); then
+        for part in "${FOUND_LOGICAL[@]}"; do
+            fast_copy "${IMG_MAP[$part]}" "${STAGE_DIR}/${part}.img"
+            log "Staged ${part}.img (${LOGICAL_SIZES[$part]} bytes, zstd skipped)"
+        done
+    else
+        # Sort compression queue largest-first to eliminate multi-core tail stalls
+        mapfile -t COMPRESS_ORDER < <(
+            for part in "${FOUND_LOGICAL[@]}"; do
+                printf '%s\t%s\n' "${LOGICAL_SIZES[$part]}" "$part"
+            done | sort -rn | cut -f2
+        )
+
+        # At high CPU-bound levels (>=12) on >=4 cores, run 2 concurrent zstd jobs
+        # to eliminate end-of-file thread starvation; at fast levels (<12), run zstd -T0 sequentially.
+        if (( ZST_LEVEL >= 12 && NPROC >= 4 && ${#COMPRESS_ORDER[@]} >= 2 )); then
+            PER_JOB_THREADS=$(( (NPROC + 1) / 2 ))
+            log "Compressing ${#COMPRESS_ORDER[@]} partition(s) (2 parallel zstd -T${PER_JOB_THREADS} -${ZST_LEVEL} jobs, largest-first)..."
+            declare -a ZPIDS=()
+            for part in "${COMPRESS_ORDER[@]}"; do
+                src="${IMG_MAP[$part]}"
+                log "Compressing ${part}.img (${LOGICAL_SIZES[$part]} bytes) with zstd -T${PER_JOB_THREADS} -${ZST_LEVEL}..."
+                compress_zst "$src" "${STAGE_DIR}/${part}.img.zst" "$PER_JOB_THREADS" &
+                ZPIDS+=("$!")
+                if (( ${#ZPIDS[@]} >= 2 )); then
+                    done_pid=""
+                    if (( BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1) )); then
+                        wait -n -p done_pid || die "zstd compression failed"
+                    else
+                        done_pid="${ZPIDS[0]}"
+                        wait "$done_pid" || die "zstd compression failed"
+                    fi
+                    declare -a ALIVE=()
+                    for pid in "${ZPIDS[@]}"; do
+                        [[ "$pid" != "$done_pid" ]] && ALIVE+=("$pid")
+                    done
+                    ZPIDS=("${ALIVE[@]}")
+                fi
+            done
+            for pid in "${ZPIDS[@]}"; do
+                wait "$pid" || die "zstd compression failed"
+            done
+        else
+            for part in "${COMPRESS_ORDER[@]}"; do
+                src="${IMG_MAP[$part]}"
+                log "Compressing ${part}.img (${LOGICAL_SIZES[$part]} bytes) with zstd -T0 -${ZST_LEVEL}..."
+                compress_zst "$src" "${STAGE_DIR}/${part}.img.zst" 0
+            done
+        fi
+    fi
 fi
 
 # 7. Generate RapidFlasher updater-script (Flashing Script By Mehraan, NO logo)
@@ -381,13 +471,40 @@ UPDATER_SCRIPT="${META_ANDROID}/updater-script"
     echo 'ui_print "============================================"'
 } > "$UPDATER_SCRIPT"
 
-# 8. Pack final flashable.zip (never re-compress .zst; ZIP_LEVEL=0 is fastest)
+# 8. Pack final flashable.zip (multi-threaded 7z with META-INF first; never re-compress .zst)
+PACK_START_TS="$(date +%s)"
 log "Packaging ${OUTPUT_ZIP} (zip level: -${ZIP_LEVEL})..."
 rm -f "$OUTPUT_ZIP"
 (
     cd "$STAGE_DIR"
-    zip "-${ZIP_LEVEL}" -r -q -n .zst "$OUTPUT_ZIP" .
+    if command -v 7z >/dev/null 2>&1; then
+        shopt -s nullglob
+        declare -a NON_ZST_ITEMS=("META-INF")
+        declare -a ZST_ITEMS=()
+        for item in *; do
+            [[ "$item" == "META-INF" ]] && continue
+            if [[ "$item" == *.zst ]]; then
+                ZST_ITEMS+=("$item")
+            else
+                NON_ZST_ITEMS+=("$item")
+            fi
+        done
+
+        OUT_DIR="$(dirname "$OUTPUT_ZIP")"
+        if (( ZIP_LEVEL == 0 )); then
+            7z a -tzip -mx=0 -mmt=on -bd -w"$OUT_DIR" "$OUTPUT_ZIP" "${NON_ZST_ITEMS[@]}" ${ZST_ITEMS[@]+"${ZST_ITEMS[@]}"} >/dev/null
+        else
+            7z a -tzip -mm=Deflate -mx="${ZIP_LEVEL}" -mmt=on -bd -w"$OUT_DIR" "$OUTPUT_ZIP" "${NON_ZST_ITEMS[@]}" >/dev/null
+            if (( ${#ZST_ITEMS[@]} > 0 )); then
+                7z a -tzip -mx=0 -mmt=on -bd -w"$OUT_DIR" "$OUTPUT_ZIP" "${ZST_ITEMS[@]}" >/dev/null
+            fi
+        fi
+    else
+        zip "-${ZIP_LEVEL}" -r -q -n .zst "$OUTPUT_ZIP" .
+    fi
 )
 
+PACK_ELAPSED=$(( $(date +%s) - PACK_START_TS ))
+BUILD_ELAPSED=$(( $(date +%s) - BUILD_START_TS ))
 FINAL_SIZE="$(get_size "$OUTPUT_ZIP")"
-log "Built flashable ZIP: ${OUTPUT_ZIP} ($(numfmt --to=iec-i --suffix=B "$FINAL_SIZE" 2>/dev/null || echo "${FINAL_SIZE} bytes"))"
+log "Built flashable ZIP: ${OUTPUT_ZIP} ($(numfmt --to=iec-i --suffix=B "$FINAL_SIZE" 2>/dev/null || echo "${FINAL_SIZE} bytes")) [pack: ${PACK_ELAPSED}s, total build: ${BUILD_ELAPSED}s]"

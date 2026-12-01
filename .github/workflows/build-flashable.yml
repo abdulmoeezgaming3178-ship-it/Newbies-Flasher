@@ -25,24 +25,15 @@ on:
         default: "Mehraan"
         type: string
       zst_compression:
-        description: "Zst Compression (0=raw, 1=fastest, 3=default, 19=max)"
+        description: "Zst Compression (0=raw, 1=fastest, 3=fast default, 6=balanced, 19=max/slow)"
         required: true
         default: "3"
         type: string
       zip_compression:
-        description: "Zip Compression (0=fastest/store, 1-9=deflate)"
+        description: "Zip Compression (0=fastest/store, 1-9=multi-threaded deflate for non-.zst files)"
         required: true
         default: "0"
         type: string
-      upload_target:
-        description: "Upload Destination (auto = Google Drive if RCLONE_CONF secret is set, else Gofile)"
-        required: false
-        default: "auto"
-        type: choice
-        options:
-          - auto
-          - gofile
-          - gdrive
 
 jobs:
   build:
@@ -83,53 +74,10 @@ jobs:
           fi
           df -h /tmp
 
-      - name: Extract IMGS archive
+      - name: Extract IMGS archive (parallel multi-core)
         run: |
           set -euo pipefail
-          ARCHIVE="/tmp/rf_work/imgs_archive"
-          DEST="/tmp/rf_work/imgs"
-          MAGIC="$(od -An -tx1 -N6 "$ARCHIVE" | tr -d ' \n')"
-
-          case "$MAGIC" in
-            504b0304*|504b0506*)
-              echo "[extract] Extracting ZIP archive with multi-threaded 7z..."
-              7z x -mmt=on -y -bd -o"$DEST" "$ARCHIVE" >/dev/null
-              ;;
-            28b52ffd*)
-              echo "[extract] Extracting ZSTD archive..."
-              TAR_MAGIC="$(./bin/zstd -dc "$ARCHIVE" 2>/dev/null | dd bs=1 skip=257 count=5 2>/dev/null || true)"
-              if [[ "$TAR_MAGIC" == "ustar" ]]; then
-                ./bin/zstd -dc "$ARCHIVE" | tar -xf - -C "$DEST"
-              else
-                ./bin/zstd -dc "$ARCHIVE" > "${DEST}/super.img"
-              fi
-              ;;
-            1f8b*)
-              echo "[extract] Extracting GZIP/TAR.GZ archive..."
-              tar -xzf "$ARCHIVE" -C "$DEST"
-              ;;
-            fd377a585a00*)
-              echo "[extract] Extracting XZ/TAR.XZ archive..."
-              tar -xJf "$ARCHIVE" -C "$DEST"
-              ;;
-            377abcaf271c*|52617221*)
-              echo "[extract] Extracting 7z/RAR archive with multi-threaded 7z..."
-              7z x -mmt=on -y -bd -o"$DEST" "$ARCHIVE" >/dev/null
-              ;;
-            43724155*)
-              echo "[extract] Detected raw payload.bin..."
-              mv -f "$ARCHIVE" "${DEST}/payload.bin"
-              ;;
-            *)
-              echo "[extract] Extracting archive via 7z..."
-              7z x -mmt=on -y -bd -o"$DEST" "$ARCHIVE" >/dev/null || tar -xf "$ARCHIVE" -C "$DEST"
-              ;;
-          esac
-
-          # Immediately free downloaded archive space
-          rm -f "$ARCHIVE"
-          echo "[extract] Extracted contents:"
-          find "$DEST" -maxdepth 3 -type f -exec ls -lh {} +
+          ./scripts/extract.sh /tmp/rf_work/imgs_archive /tmp/rf_work/imgs --delete-src
 
       - name: Build RapidFlasher flashable.zip
         id: build
@@ -159,25 +107,14 @@ jobs:
 
           echo "zip_path=${OUT_ZIP}" >> "$GITHUB_OUTPUT"
 
-      - name: Upload flashable.zip
+      - name: Upload flashable.zip to Gofile
         id: upload
         env:
-          UPLOAD_TARGET: ${{ inputs.upload_target || 'auto' }}
-          RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
-          GDRIVE_FOLDER_ID: ${{ secrets.GDRIVE_FOLDER_ID }}
-          GDRIVE_REMOTE: ${{ secrets.GDRIVE_REMOTE }}
-          GDRIVE_PATH: ${{ secrets.GDRIVE_PATH }}
           GOFILE_TOKEN: ${{ secrets.GOFILE_TOKEN }}
           GOFILE_FOLDER_ID: ${{ secrets.GOFILE_FOLDER_ID }}
         run: |
           set -euo pipefail
-          ZIP_PATH="${{ steps.build.outputs.zip_path }}"
-
-          if [[ "$UPLOAD_TARGET" == "gdrive" ]] || [[ "$UPLOAD_TARGET" == "auto" && -n "${RCLONE_CONF:-}" ]]; then
-            ./scripts/upload-gdrive.sh "$ZIP_PATH"
-          else
-            ./scripts/upload-gofile.sh "$ZIP_PATH"
-          fi
+          ./scripts/upload-gofile.sh "${{ steps.build.outputs.zip_path }}"
 
       - name: Write build summary
         env:
@@ -187,7 +124,6 @@ jobs:
           MAINTAINER: ${{ inputs.maintainer }}
           ZST_LEVEL: ${{ inputs.zst_compression }}
           ZIP_LEVEL: ${{ inputs.zip_compression }}
-          UPLOAD_HOST: ${{ steps.upload.outputs.upload_host }}
           DL_URL: ${{ steps.upload.outputs.download_url }}
           FILE_NAME: ${{ steps.upload.outputs.file_name }}
           FILE_SIZE: ${{ steps.upload.outputs.file_size }}
@@ -207,5 +143,5 @@ jobs:
             echo "| **Zip Compression** | \`-${ZIP_LEVEL}\` |"
             echo "| **File** | \`${FILE_NAME}\` (${HUMAN_SIZE}) |"
             echo "| **MD5** | \`${FILE_MD5}\` |"
-            echo "| **${UPLOAD_HOST:-Download} Link** | ${DL_URL} |"
+            echo "| **Gofile Link** | ${DL_URL} |"
           } >> "$GITHUB_STEP_SUMMARY"

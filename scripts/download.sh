@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Universal fast downloader supporting direct URLs, Gofile, Pixeldrain,
+# Ultra-fast universal downloader supporting direct URLs, Gofile, Pixeldrain,
 # MediaFire, Google Drive, Dropbox, SourceForge, and Mega.nz.
 
 usage() {
@@ -21,6 +21,9 @@ mkdir -p "$OUT_DIR"
 
 log() { echo "[download] $*"; }
 
+UA="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+START_TS="$(date +%s)"
+
 aria2_fetch() {
     local target_url="$1"
     shift || true
@@ -28,14 +31,22 @@ aria2_fetch() {
         aria2c \
             --console-log-level=warn \
             --summary-interval=10 \
-            -x 16 -s 16 -k 1M \
+            -x 16 -s 16 -j 16 -k 4M \
+            --min-split-size=4M \
+            --disk-cache=128M \
             --file-allocation=none \
+            --stream-piece-selector=geom \
+            --disable-ipv6=true \
+            --async-dns=true \
+            --http-accept-gzip=false \
+            --connect-timeout=15 \
+            --timeout=60 \
             --max-tries=5 \
             --retry-wait=2 \
             --allow-overwrite=true \
             --auto-file-renaming=false \
             --check-certificate=true \
-            -U "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36" \
+            -U "$UA" \
             "$@" \
             -d "$OUT_DIR" \
             -o "$OUT_FILE" \
@@ -49,14 +60,14 @@ aria2_fetch() {
     if (( $# > 0 )); then
         return 1
     fi
-    curl -fSL --retry 5 --retry-delay 2 \
-        -A "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36" \
+    curl -fSL --http1.1 --tcp-nodelay --connect-timeout 15 --retry 5 --retry-delay 2 \
+        -A "$UA" \
         -o "$OUT" "$target_url"
 }
 
 case "$URL" in
     *gofile.io/d/*|*gofile.io/\?c=*)
-        log "Detected Gofile link, resolving via Gofile helper (GoFile-TO-GoFile engine)..."
+        log "Detected Gofile link, resolving via Gofile helper..."
         GF_JSON="$(python3 "${SCRIPT_DIR}/gofile_helper.py" resolve "$URL")"
         TOKEN="$(echo "$GF_JSON" | jq -r '.token')"
         DIRECT_URL="$(echo "$GF_JSON" | jq -r '.link')"
@@ -70,7 +81,7 @@ case "$URL" in
             --header="Cookie: accountToken=${TOKEN}" \
             --header="Referer: https://gofile.io/" \
             --header="Origin: https://gofile.io" \
-        || curl -fSL --retry 5 --retry-delay 2 \
+        || curl -fSL --http1.1 --tcp-nodelay --connect-timeout 15 --retry 5 --retry-delay 2 \
             -A "$GF_UA" \
             -H "Cookie: accountToken=${TOKEN}" \
             -H "Referer: https://gofile.io/" \
@@ -96,7 +107,7 @@ case "$URL" in
 
     *mediafire.com/file/*)
         log "Detected MediaFire link, resolving direct download URL..."
-        DIRECT_URL="$(curl -fsSL -A "Mozilla/5.0" "$URL" \
+        DIRECT_URL="$(curl -fsSL -A "$UA" "$URL" \
             | grep -oE 'https://download[0-9]+\.mediafire\.com/[^"'\'' ]+' | head -n 1 || true)"
         [[ -n "$DIRECT_URL" ]] || { echo "Failed to resolve MediaFire direct link" >&2; exit 1; }
         aria2_fetch "$DIRECT_URL"
@@ -127,12 +138,12 @@ case "$URL" in
 
     *sourceforge.net/projects/*)
         log "Detected SourceForge link, resolving mirror..."
-        DIRECT_URL="$(curl -fsSLI -A "Mozilla/5.0" -o /dev/null -w '%{url_effective}' "$URL")"
+        DIRECT_URL="$(curl -fsSLI -A "$UA" -o /dev/null -w '%{url_effective}' "$URL")"
         aria2_fetch "$DIRECT_URL"
         ;;
 
     *)
-        log "Downloading via multi-connection aria2c..."
+        log "Downloading via 16-connection aria2c..."
         aria2_fetch "$URL"
         ;;
 esac
@@ -146,4 +157,8 @@ if (( FILE_SIZE < 65536 )) && head -c 512 "$OUT" | grep -qiE '<(!doctype )?html'
     exit 1
 fi
 
-log "Download complete: $OUT ($(numfmt --to=iec-i --suffix=B "$FILE_SIZE" 2>/dev/null || echo "${FILE_SIZE} bytes"))"
+ELAPSED=$(( $(date +%s) - START_TS ))
+(( ELAPSED < 1 )) && ELAPSED=1
+SPEED_MBS=$(( FILE_SIZE / 1048576 / ELAPSED ))
+HUMAN_SIZE="$(numfmt --to=iec-i --suffix=B "$FILE_SIZE" 2>/dev/null || echo "${FILE_SIZE} bytes")"
+log "Download complete: ${HUMAN_SIZE} in ${ELAPSED}s (~${SPEED_MBS} MiB/s)"
