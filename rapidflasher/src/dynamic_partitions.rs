@@ -60,6 +60,47 @@ pub fn update_dynamic_partitions(
     Ok(())
 }
 
+fn reclaim_unused_oem_partitions(ui: &mut RecoveryUI, tool: &str, keep: &HashMap<String, String>) -> Result<bool> {
+    let oem_prefixes = ["tr_", "my_", "mi_ext", "vendor_ext"];
+    let mut candidates: Vec<String> = Vec::new();
+    let super_dev = resolve_block_path("/dev/block/by-name/super");
+
+    if let Ok(output) = Command::new("/tmp/lptools/lpdump").arg(&super_dev).output() {
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        for line in stdout.lines() {
+            let trimmed = line.trim();
+            if let Some(name) = trimmed.strip_prefix("Name:") {
+                let name = name.trim().to_string();
+                if name.is_empty() || keep.contains_key(&name) {
+                    continue;
+                }
+                if oem_prefixes.iter().any(|p| name.starts_with(p)) {
+                    candidates.push(name);
+                }
+            }
+        }
+    }
+
+    if candidates.is_empty() {
+        return Ok(false);
+    }
+
+    ui.ui_print("- Insufficient free space in super, clearing unused OEM partitions...")?;
+    for name in &candidates {
+        let _ = Command::new(tool)
+            .args(["unmap", name])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        let _ = Command::new(tool)
+            .args(["remove", name])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    Ok(true)
+}
+
 fn incremental_update(ui: &mut RecoveryUI, ops: &OpList) -> Result<()> {
     let tool = "/tmp/lptools/lptools";
 
@@ -70,8 +111,15 @@ fn incremental_update(ui: &mut RecoveryUI, ops: &OpList) -> Result<()> {
         .stderr(Stdio::null())
         .status();
 
+    let mut entries: Vec<(String, String)> = ops
+        .sizes
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+
     // Unmap and remove old partitions (including opposite slot on A/B) before creating new sizes
-    for part in ops.sizes.keys() {
+    for (part, _) in &entries {
         let _ = Command::new(tool)
             .args(["unmap", part])
             .stdout(Stdio::null())
@@ -102,10 +150,29 @@ fn incremental_update(ui: &mut RecoveryUI, ops: &OpList) -> Result<()> {
         }
     }
 
-    for (part, size) in &ops.sizes {
-        if !exec_binary(ui, tool, &["create", part, size])? {
+    let mut reclaimed_oem = false;
+    for (part, size) in &entries {
+        let mut created = exec_binary(ui, tool, &["create", part, size])?;
+        if !created && !reclaimed_oem {
+            reclaimed_oem = true;
+            if reclaim_unused_oem_partitions(ui, tool, &ops.sizes)? {
+                let _ = Command::new(tool)
+                    .args(["unmap", part])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+                let _ = Command::new(tool)
+                    .args(["remove", part])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+                created = exec_binary(ui, tool, &["create", part, size])?;
+            }
+        }
+        if !created {
             bail!("Failed to create logical partition {} ({} bytes)", part, size);
         }
+
         if let Some(base) = part.strip_suffix("_a").or_else(|| part.strip_suffix("_b")) {
             let other = if part.ends_with("_a") {
                 format!("{}_b", base)
@@ -118,14 +185,18 @@ fn incremental_update(ui: &mut RecoveryUI, ops: &OpList) -> Result<()> {
                 .stderr(Stdio::null())
                 .status();
         }
-        let status = Command::new(tool)
-            .args(["map", part])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .context("Failed to map logical partition")?;
-        if !status.success() {
-            bail!("Failed to map logical partition {}", part);
+
+        // lptools create already maps the dm device; only call map if the node isn't present yet
+        let mapper_path = format!("/dev/block/mapper/{}", part);
+        if !Path::new(&mapper_path).exists() {
+            let _ = Command::new(tool)
+                .args(["map", part])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+        if !Path::new(&mapper_path).exists() {
+            bail!("Logical partition device missing after create/map: {}", mapper_path);
         }
     }
 
@@ -280,7 +351,8 @@ fn extract_tools(archive: &mut zip::ZipArchive<File>) -> Result<()> {
 }
 
 fn parse_lpdump() -> Result<SuperInfo> {
-    let output = Command::new("/tmp/lptools/lpdump").output()?;
+    let super_dev = resolve_block_path("/dev/block/by-name/super");
+    let output = Command::new("/tmp/lptools/lpdump").arg(&super_dev).output()?;
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();
     let mut info = SuperInfo::default();
 
