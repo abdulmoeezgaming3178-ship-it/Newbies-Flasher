@@ -85,7 +85,16 @@ fn reclaim_unused_oem_partitions(ui: &mut RecoveryUI, tool: &str, keep: &HashMap
         return Ok(false);
     }
 
-    ui.ui_print("- Insufficient free space in super, clearing unused OEM partitions...")?;
+    // Track which OEM partitions were mapped at recovery boot so we can leave 4KB
+    // mapped placeholders behind; otherwise TWRP/OrangeFox Format Data aborts in
+    // Unmap_Super_Devices() when it tries to unmap a deleted partition.
+    let was_mapped: Vec<String> = candidates
+        .iter()
+        .filter(|name| Path::new(&format!("/dev/block/mapper/{}", name)).exists())
+        .cloned()
+        .collect();
+
+    ui.ui_print("- Insufficient free space in super, shrinking unused OEM partitions...")?;
     for name in &candidates {
         let _ = Command::new(tool)
             .args(["unmap", name])
@@ -94,6 +103,14 @@ fn reclaim_unused_oem_partitions(ui: &mut RecoveryUI, tool: &str, keep: &HashMap
             .status();
         let _ = Command::new(tool)
             .args(["remove", name])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+
+    for name in &was_mapped {
+        let _ = Command::new(tool)
+            .args(["create", name, "4096"])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();
