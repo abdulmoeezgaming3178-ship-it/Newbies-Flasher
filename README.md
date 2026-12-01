@@ -33,16 +33,16 @@ Automated GitHub Actions pipeline powered by **RapidFlasher** (native Rust multi
 
 | Tool | Arch | Linkage | Version / Source |
 | :--- | :--- | :--- | :--- |
-| `update-binary` | `ARM64` | Static | RapidFlasher (Rust multi-threaded recovery flasher) |
+| `update-binary` | `ARM64` | Static | RapidFlasher (Rust `opt-level=3`, pure static `aarch64-musl`, non-UPX) |
 | `lpdump`, `lpmake` | `ARM64` | Static | Android ARM64 static partition tools |
 | `lptools` | `ARM64` | Recovery | Dynamic partition manager (`clear-cow`, `map`, `unmap`, `create`, `remove`) |
 | `extract.erofs`, `mkfs.erofs` | `x86_64` | Static | `erofs-utils 1.9.4` |
 | `lpunpack`, `simg2img` | `x86_64` | Static | `android-tools 36.0.1` (Android 16) |
 | `ota_extractor` | `x86_64` | Static | LineageOS `24.0` |
 | `otaripper` | `x86_64` | Static | `v3.6.0` (Rust parallel `payload.bin` extractor) |
-| `zstd` | `x86_64` | Static | Multi-threaded static Zstandard (`update-tools.yml` builds latest `meta/zstd`) |
-| `zstd-arm64` | `ARM64` | Static | `v1.6.0` (Android NDK r30) |
-| `brotli` | `x86_64` | Static | `v1.2.0` (`update-tools.yml` builds latest `google/brotli`) |
+| `zstd` | `x86_64` | Static | `v1.6.0` (multi-threaded pure static musl) |
+| `zstd-arm64` | `ARM64` | Static | `v1.6.0` (multi-threaded pure static musl) |
+| `brotli` | `x86_64` | Static | `v1.2.1` (pure static musl) |
 
 ## Local CLI Usage (Linux)
 

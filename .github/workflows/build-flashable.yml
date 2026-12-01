@@ -53,16 +53,15 @@ jobs:
           set -euo pipefail
           chmod +x bin/* scripts/*.sh template/META-INF/com/google/android/update-binary template/META-INF/bin/lptools/*
 
-          # Free ~30 GB disk space in background while installing aria2 & downloading
-          sudo rm -rf \
-            /usr/share/dotnet \
-            /opt/ghc \
-            /usr/local/lib/android \
-            /opt/hostedtoolcache/CodeQL \
-            /usr/local/.ghcup &
-          CLEANUP_PID=$!
+          # Only free runner disk space if less than 30 GB is available (avoids wasting ~3 min on 145 GB runners)
+          AVAIL_GB="$(df -BG --output=avail /tmp | tail -n 1 | tr -dc '0-9')"
+          CLEANUP_PID=""
+          if (( AVAIL_GB < 30 )); then
+            sudo rm -rf /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL &
+            CLEANUP_PID=$!
+          fi
 
-          if ! command -v aria2c >/dev/null 2>&1; then
+          if ! command -v aria2c >/dev/null 2>&1 || ! command -v 7z >/dev/null 2>&1; then
             sudo apt-get update -qq
             sudo apt-get install -y -qq --no-install-recommends aria2 p7zip-full
           fi
@@ -70,8 +69,10 @@ jobs:
           mkdir -p /tmp/rf_work/imgs /tmp/rf_work/out
           ./scripts/download.sh "$IMGS_URL" /tmp/rf_work/imgs_archive
 
-          wait "$CLEANUP_PID" || true
-          df -h / /tmp
+          if [[ -n "$CLEANUP_PID" ]]; then
+            wait "$CLEANUP_PID" || true
+          fi
+          df -h /tmp
 
       - name: Extract IMGS archive
         run: |
