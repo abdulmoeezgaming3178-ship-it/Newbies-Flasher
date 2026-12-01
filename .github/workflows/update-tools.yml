@@ -24,11 +24,27 @@ jobs:
 
           sudo tee /usr/local/bin/zig-cc-x64 >/dev/null <<'EOF'
           #!/usr/bin/env bash
-          exec python3 -m ziglang cc -target x86_64-linux-musl "$@"
+          args=()
+          while [[ $# -gt 0 ]]; do
+            case "$1" in
+              --target=*) shift ;;
+              -target) shift 2 ;;
+              *) args+=("$1"); shift ;;
+            esac
+          done
+          exec python3 -m ziglang cc -target x86_64-linux-musl "${args[@]}"
           EOF
           sudo tee /usr/local/bin/zig-cc-arm64 >/dev/null <<'EOF'
           #!/usr/bin/env bash
-          exec python3 -m ziglang cc -target aarch64-linux-musl "$@"
+          args=()
+          while [[ $# -gt 0 ]]; do
+            case "$1" in
+              --target=*) shift ;;
+              -target) shift 2 ;;
+              *) args+=("$1"); shift ;;
+            esac
+          done
+          exec python3 -m ziglang cc -target aarch64-linux-musl "${args[@]}"
           EOF
           sudo tee /usr/local/bin/zig-ar >/dev/null <<'EOF'
           #!/usr/bin/env bash
