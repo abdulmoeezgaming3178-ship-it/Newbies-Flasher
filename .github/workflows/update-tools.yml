@@ -60,8 +60,7 @@ jobs:
           cd rapidflasher
           export CC_aarch64_unknown_linux_musl=zig-cc-arm64
           export AR_aarch64_unknown_linux_musl=zig-ar
-          export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=zig-cc-arm64
-          export RUSTFLAGS="-C target-feature=+crt-static --remap-path-prefix=${HOME}=/build"
+          export RUSTFLAGS="-C target-feature=+crt-static -C link-self-contained=yes -C linker=rust-lld -C linker-flavor=ld.lld --remap-path-prefix=${HOME}=/build"
           cargo build --release --target aarch64-unknown-linux-musl --locked
           cp -f target/aarch64-unknown-linux-musl/release/update-binary \
             ../template/META-INF/com/google/android/update-binary
