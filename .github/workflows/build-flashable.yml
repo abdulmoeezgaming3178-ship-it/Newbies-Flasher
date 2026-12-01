@@ -1,0 +1,188 @@
+name: Build Flashable ZIP
+
+on:
+  workflow_dispatch:
+    inputs:
+      imgs_url:
+        description: "IMGS.zip Link (direct, Gofile, Pixeldrain, GDrive, MediaFire, Mega, Dropbox, SourceForge)"
+        required: true
+        type: string
+      device_name:
+        description: "Device Name"
+        required: true
+        type: string
+      codename:
+        description: "Codename"
+        required: true
+        type: string
+      version:
+        description: "Version"
+        required: true
+        type: string
+      maintainer:
+        description: "Maintainer"
+        required: false
+        default: "Mehraan"
+        type: string
+      zst_compression:
+        description: "Zst Compression (0=raw, 1=fastest, 3=default, 19=max)"
+        required: true
+        default: "3"
+        type: string
+      zip_compression:
+        description: "Zip Compression (0=fastest/store, 1-9=deflate)"
+        required: true
+        default: "0"
+        type: string
+
+jobs:
+  build:
+    name: Build & Upload Flashable ZIP
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Prepare runner & download IMGS archive
+        env:
+          IMGS_URL: ${{ inputs.imgs_url }}
+        run: |
+          set -euo pipefail
+          chmod +x bin/* scripts/*.sh template/META-INF/com/google/android/update-binary template/META-INF/bin/lptools/*
+
+          # Free ~30 GB disk space in background while installing aria2 & downloading
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /opt/ghc \
+            /usr/local/lib/android \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/local/.ghcup &
+          CLEANUP_PID=$!
+
+          if ! command -v aria2c >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq --no-install-recommends aria2 p7zip-full
+          fi
+
+          mkdir -p /tmp/rf_work/imgs /tmp/rf_work/out
+          ./scripts/download.sh "$IMGS_URL" /tmp/rf_work/imgs_archive
+
+          wait "$CLEANUP_PID" || true
+          df -h / /tmp
+
+      - name: Extract IMGS archive
+        run: |
+          set -euo pipefail
+          ARCHIVE="/tmp/rf_work/imgs_archive"
+          DEST="/tmp/rf_work/imgs"
+          MAGIC="$(od -An -tx1 -N6 "$ARCHIVE" | tr -d ' \n')"
+
+          case "$MAGIC" in
+            504b0304*|504b0506*)
+              echo "[extract] Extracting ZIP archive with multi-threaded 7z..."
+              7z x -mmt=on -y -bd -o"$DEST" "$ARCHIVE" >/dev/null
+              ;;
+            28b52ffd*)
+              echo "[extract] Extracting ZSTD archive..."
+              TAR_MAGIC="$(./bin/zstd -dc "$ARCHIVE" 2>/dev/null | dd bs=1 skip=257 count=5 2>/dev/null || true)"
+              if [[ "$TAR_MAGIC" == "ustar" ]]; then
+                ./bin/zstd -dc "$ARCHIVE" | tar -xf - -C "$DEST"
+              else
+                ./bin/zstd -dc "$ARCHIVE" > "${DEST}/super.img"
+              fi
+              ;;
+            1f8b*)
+              echo "[extract] Extracting GZIP/TAR.GZ archive..."
+              tar -xzf "$ARCHIVE" -C "$DEST"
+              ;;
+            fd377a585a00*)
+              echo "[extract] Extracting XZ/TAR.XZ archive..."
+              tar -xJf "$ARCHIVE" -C "$DEST"
+              ;;
+            377abcaf271c*|52617221*)
+              echo "[extract] Extracting 7z/RAR archive with multi-threaded 7z..."
+              7z x -mmt=on -y -bd -o"$DEST" "$ARCHIVE" >/dev/null
+              ;;
+            43724155*)
+              echo "[extract] Detected raw payload.bin..."
+              mv -f "$ARCHIVE" "${DEST}/payload.bin"
+              ;;
+            *)
+              echo "[extract] Extracting archive via 7z..."
+              7z x -mmt=on -y -bd -o"$DEST" "$ARCHIVE" >/dev/null || tar -xf "$ARCHIVE" -C "$DEST"
+              ;;
+          esac
+
+          # Immediately free downloaded archive space
+          rm -f "$ARCHIVE"
+          echo "[extract] Extracted contents:"
+          find "$DEST" -maxdepth 3 -type f -exec ls -lh {} +
+
+      - name: Build RapidFlasher flashable.zip
+        id: build
+        env:
+          DEVICE_NAME: ${{ inputs.device_name }}
+          CODENAME: ${{ inputs.codename }}
+          VERSION: ${{ inputs.version }}
+          MAINTAINER: ${{ inputs.maintainer }}
+          ZST_LEVEL: ${{ inputs.zst_compression }}
+          ZIP_LEVEL: ${{ inputs.zip_compression }}
+        run: |
+          set -euo pipefail
+          SAFE_CODE="$(printf '%s' "$CODENAME" | tr ' ,/' '---' | tr -cd 'A-Za-z0-9._-')"
+          SAFE_VER="$(printf '%s' "$VERSION" | tr ' /' '--' | tr -cd 'A-Za-z0-9._-')"
+          OUT_ZIP="/tmp/rf_work/out/${SAFE_CODE:-device}-${SAFE_VER:-rom}-flashable.zip"
+
+          ./scripts/build-flashable.sh \
+            --work-dir /tmp/rf_work/imgs \
+            --output "$OUT_ZIP" \
+            --device "$DEVICE_NAME" \
+            --codename "$CODENAME" \
+            --version "$VERSION" \
+            --maintainer "$MAINTAINER" \
+            --zst-level "$ZST_LEVEL" \
+            --zip-level "$ZIP_LEVEL" \
+            --delete-src
+
+          echo "zip_path=${OUT_ZIP}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload to Gofile
+        id: upload
+        env:
+          GOFILE_TOKEN: ${{ secrets.GOFILE_TOKEN }}
+          GOFILE_FOLDER_ID: ${{ secrets.GOFILE_FOLDER_ID }}
+        run: |
+          set -euo pipefail
+          ./scripts/upload-gofile.sh "${{ steps.build.outputs.zip_path }}"
+
+      - name: Write build summary
+        env:
+          DEVICE_NAME: ${{ inputs.device_name }}
+          CODENAME: ${{ inputs.codename }}
+          VERSION: ${{ inputs.version }}
+          MAINTAINER: ${{ inputs.maintainer }}
+          ZST_LEVEL: ${{ inputs.zst_compression }}
+          ZIP_LEVEL: ${{ inputs.zip_compression }}
+          DL_URL: ${{ steps.upload.outputs.download_url }}
+          FILE_NAME: ${{ steps.upload.outputs.file_name }}
+          FILE_SIZE: ${{ steps.upload.outputs.file_size }}
+          FILE_MD5: ${{ steps.upload.outputs.file_md5 }}
+        run: |
+          HUMAN_SIZE="$(numfmt --to=iec-i --suffix=B "$FILE_SIZE" 2>/dev/null || echo "${FILE_SIZE} bytes")"
+          {
+            echo "## Flashing Script By Mehraan — Build Complete"
+            echo ""
+            echo "| Field | Value |"
+            echo "| :--- | :--- |"
+            echo "| **Device** | ${DEVICE_NAME} |"
+            echo "| **Codename** | \`${CODENAME}\` |"
+            echo "| **Version** | \`${VERSION}\` |"
+            echo "| **Maintainer** | ${MAINTAINER} |"
+            echo "| **Zstd Compression** | \`-${ZST_LEVEL}\` |"
+            echo "| **Zip Compression** | \`-${ZIP_LEVEL}\` |"
+            echo "| **File** | \`${FILE_NAME}\` (${HUMAN_SIZE}) |"
+            echo "| **MD5** | \`${FILE_MD5}\` |"
+            echo "| **Gofile Download** | ${DL_URL} |"
+          } >> "$GITHUB_STEP_SUMMARY"

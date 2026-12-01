@@ -1,0 +1,134 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Universal fast downloader supporting direct URLs, Gofile, Pixeldrain,
+# MediaFire, Google Drive, Dropbox, SourceForge, and Mega.nz.
+
+usage() {
+    echo "Usage: $(basename "$0") <url> <output_file>" >&2
+    exit 1
+}
+
+[[ $# -eq 2 ]] || usage
+
+URL="$1"
+OUT="$2"
+OUT_DIR="$(dirname "$OUT")"
+OUT_FILE="$(basename "$OUT")"
+mkdir -p "$OUT_DIR"
+
+log() { echo "[download] $*"; }
+
+aria2_fetch() {
+    local target_url="$1"
+    shift || true
+    if command -v aria2c >/dev/null 2>&1; then
+        aria2c \
+            --console-log-level=warn \
+            --summary-interval=10 \
+            -x 16 -s 16 -k 1M \
+            --file-allocation=none \
+            --max-tries=5 \
+            --retry-wait=2 \
+            --allow-overwrite=true \
+            --auto-file-renaming=false \
+            --check-certificate=true \
+            -U "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36" \
+            "$@" \
+            -d "$OUT_DIR" \
+            -o "$OUT_FILE" \
+            "$target_url" && return 0
+        log "aria2c failed, falling back to curl..."
+    fi
+    curl -fSL --retry 5 --retry-delay 2 \
+        -A "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36" \
+        -o "$OUT" "$target_url"
+}
+
+case "$URL" in
+    *gofile.io/d/*)
+        log "Detected Gofile link, resolving direct download URL..."
+        CONTENT_ID="$(echo "$URL" | sed -E 's|.*gofile\.io/d/([^/?#]+).*|\1|')"
+        TOKEN="$(curl -fsSL -X POST "https://api.gofile.io/accounts" | jq -r '.data.token')"
+        [[ -n "$TOKEN" && "$TOKEN" != "null" ]] || { echo "Failed to obtain Gofile guest token" >&2; exit 1; }
+        CONTENT_JSON="$(curl -fsSL \
+            -H "Authorization: Bearer ${TOKEN}" \
+            "https://api.gofile.io/contents/${CONTENT_ID}?wt=4fd6sg89d7s6")"
+        DIRECT_URL="$(echo "$CONTENT_JSON" | jq -r '
+            [.data.children | to_entries[].value | select(.type == "file")]
+            | sort_by(.size) | reverse | .[0].link // empty
+        ')"
+        [[ -n "$DIRECT_URL" ]] || { echo "Failed to resolve file link from Gofile folder: $CONTENT_ID" >&2; exit 1; }
+        log "Downloading from Gofile..."
+        aria2_fetch "$DIRECT_URL" --header="Cookie: accountToken=${TOKEN}"
+        ;;
+
+    *pixeldrain.com/u/*)
+        FILE_ID="$(echo "$URL" | sed -E 's|.*pixeldrain\.com/u/([^/?#]+).*|\1|')"
+        DIRECT_URL="https://pixeldrain.com/api/file/${FILE_ID}?download"
+        log "Detected Pixeldrain link, downloading via direct API..."
+        aria2_fetch "$DIRECT_URL"
+        ;;
+
+    *drive.google.com*|*drive.usercontent.google.com*)
+        log "Detected Google Drive link..."
+        if ! command -v gdown >/dev/null 2>&1; then
+            log "Installing gdown..."
+            python3 -m pip install --quiet --no-cache-dir gdown
+        fi
+        gdown --fuzzy "$URL" -O "$OUT"
+        ;;
+
+    *mediafire.com/file/*)
+        log "Detected MediaFire link, resolving direct download URL..."
+        DIRECT_URL="$(curl -fsSL -A "Mozilla/5.0" "$URL" \
+            | grep -oE 'https://download[0-9]+\.mediafire\.com/[^"'\'' ]+' | head -n 1 || true)"
+        [[ -n "$DIRECT_URL" ]] || { echo "Failed to resolve MediaFire direct link" >&2; exit 1; }
+        aria2_fetch "$DIRECT_URL"
+        ;;
+
+    *mega.nz/*)
+        log "Detected Mega.nz link..."
+        if ! command -v megadl >/dev/null 2>&1; then
+            log "Installing megatools..."
+            sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends megatools
+        fi
+        megadl --path "$OUT" "$URL"
+        ;;
+
+    *dropbox.com/*)
+        if [[ "$URL" == *"dl=0"* ]]; then
+            DIRECT_URL="${URL/dl=0/dl=1}"
+        elif [[ "$URL" == *"dl=1"* ]]; then
+            DIRECT_URL="$URL"
+        elif [[ "$URL" == *"?"* ]]; then
+            DIRECT_URL="${URL}&dl=1"
+        else
+            DIRECT_URL="${URL}?dl=1"
+        fi
+        log "Detected Dropbox link, downloading..."
+        aria2_fetch "$DIRECT_URL"
+        ;;
+
+    *sourceforge.net/projects/*)
+        log "Detected SourceForge link, resolving mirror..."
+        DIRECT_URL="$(curl -fsSLI -A "Mozilla/5.0" -o /dev/null -w '%{url_effective}' "$URL")"
+        aria2_fetch "$DIRECT_URL"
+        ;;
+
+    *)
+        log "Downloading via multi-connection aria2c..."
+        aria2_fetch "$URL"
+        ;;
+esac
+
+[[ -s "$OUT" ]] || { echo "Error: Downloaded file is empty: $OUT" >&2; exit 1; }
+
+# Reject tiny HTML error pages disguised as archives
+FILE_SIZE="$(stat -c %s "$OUT" 2>/dev/null || stat -f %z "$OUT")"
+if (( FILE_SIZE < 65536 )) && head -c 512 "$OUT" | grep -qiE '<(!doctype )?html'; then
+    echo "Error: URL returned an HTML page instead of a downloadable archive (${FILE_SIZE} bytes)." >&2
+    exit 1
+fi
+
+log "Download complete: $OUT ($(numfmt --to=iec-i --suffix=B "$FILE_SIZE" 2>/dev/null || echo "${FILE_SIZE} bytes"))"

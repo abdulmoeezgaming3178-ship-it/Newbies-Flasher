@@ -1,0 +1,5 @@
+rapidflasher/target/
+*.zip
+*.img
+*.img.zst
+.rf_stage.*

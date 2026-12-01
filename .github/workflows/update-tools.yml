@@ -1,0 +1,125 @@
+name: Update Binaries & Rebuild RapidFlasher
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update-tools:
+    name: Build Latest Static Binaries
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            musl-tools cmake ninja-build pkg-config curl jq unzip
+
+      - name: Install aarch64-linux-musl cross toolchain
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://musl.cc/aarch64-linux-musl-cross.tgz" | sudo tar -xz -C /opt
+          echo "/opt/aarch64-linux-musl-cross/bin" >> "$GITHUB_PATH"
+
+      - name: Build RapidFlasher ARM64 static update-binary
+        run: |
+          set -euo pipefail
+          rustup target add aarch64-unknown-linux-musl
+          cd rapidflasher
+          export CC_aarch64_unknown_linux_musl=aarch64-linux-musl-gcc
+          export AR_aarch64_unknown_linux_musl=aarch64-linux-musl-ar
+          export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=aarch64-linux-musl-gcc
+          export RUSTFLAGS="-C target-feature=+crt-static --remap-path-prefix=${HOME}=/build"
+          cargo build --release --target aarch64-unknown-linux-musl --locked
+          cp -f target/aarch64-unknown-linux-musl/release/update-binary \
+            ../template/META-INF/com/google/android/update-binary
+          chmod 0755 ../template/META-INF/com/google/android/update-binary
+          file ../template/META-INF/com/google/android/update-binary
+
+      - name: Build latest static zstd (x86_64 & arm64) and brotli (x86_64)
+        run: |
+          set -euo pipefail
+          WORK="/tmp/tool_builds"
+          mkdir -p "$WORK"
+
+          # zstd latest release (x86_64 & arm64 pure static musl)
+          ZSTD_TAG="$(curl -fsSL https://api.github.com/repos/meta/zstd/releases/latest | jq -r '.tag_name')"
+          echo "Building zstd ${ZSTD_TAG}..."
+          curl -fsSL "https://github.com/meta/zstd/archive/refs/tags/${ZSTD_TAG}.tar.gz" | tar -xz -C "$WORK"
+          ZSTD_SRC="$(find "$WORK" -maxdepth 1 -type d -name 'zstd-*' | head -n 1)"
+
+          make -C "$ZSTD_SRC/programs" -j"$(nproc)" clean zstd-release \
+            CC="musl-gcc" CFLAGS="-O3 -static -ffile-prefix-map=${WORK}=/build" LDFLAGS="-static -pthread"
+          strip "$ZSTD_SRC/programs/zstd"
+          cp -f "$ZSTD_SRC/programs/zstd" bin/zstd
+
+          make -C "$ZSTD_SRC/programs" -j"$(nproc)" clean zstd-release \
+            CC="aarch64-linux-musl-gcc" CFLAGS="-O3 -static -ffile-prefix-map=${WORK}=/build" LDFLAGS="-static -pthread"
+          aarch64-linux-musl-strip "$ZSTD_SRC/programs/zstd"
+          cp -f "$ZSTD_SRC/programs/zstd" bin/zstd-arm64
+
+          # brotli latest release (x86_64 static)
+          BROTLI_TAG="$(curl -fsSL https://api.github.com/repos/google/brotli/releases/latest | jq -r '.tag_name')"
+          echo "Building brotli ${BROTLI_TAG}..."
+          curl -fsSL "https://github.com/google/brotli/archive/refs/tags/${BROTLI_TAG}.tar.gz" | tar -xz -C "$WORK"
+          BROTLI_SRC="$(find "$WORK" -maxdepth 1 -type d -name 'brotli-*' | head -n 1)"
+          cmake -S "$BROTLI_SRC" -B "$WORK/brotli-build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DCMAKE_C_FLAGS="-O3 -ffile-prefix-map=${WORK}=/build" \
+            -DCMAKE_EXE_LINKER_FLAGS="-static"
+          cmake --build "$WORK/brotli-build" --target brotli -j"$(nproc)"
+          strip "$WORK/brotli-build/brotli"
+          cp -f "$WORK/brotli-build/brotli" bin/brotli
+
+          chmod 0755 bin/zstd bin/zstd-arm64 bin/brotli
+          file bin/zstd bin/zstd-arm64 bin/brotli
+
+      - name: Update upstream prebuilt tools (erofs-tools, android-tools-static, otaripper, ota_extractor)
+        run: |
+          set -euo pipefail
+          WORK="/tmp/prebuilt_updates"
+          mkdir -p "$WORK/erofs"
+
+          # erofs-tools
+          EROFS_URL="$(curl -fsSL https://api.github.com/repos/sekaiacg/erofs-tools/releases/latest \
+            | jq -r '.assets[] | select(.name | test("Linux_x86_64\\.zip$")) | .browser_download_url' | head -n 1)"
+          curl -fsSL "$EROFS_URL" -o "$WORK/erofs.zip"
+          unzip -oqj "$WORK/erofs.zip" -d "$WORK/erofs"
+          cp -f "$WORK/erofs/extract.erofs" "$WORK/erofs/mkfs.erofs" bin/
+
+          # android-tools-static (lpunpack, simg2img)
+          AT_URL="$(curl -fsSL https://api.github.com/repos/meator/android-tools-static/releases/latest \
+            | jq -r '.assets[] | select(.name == "android-tools-static-linux-standardlayout-extra-x86_64.tar.gz") | .browser_download_url')"
+          curl -fsSL "$AT_URL" | tar -xz -C "$WORK"
+          cp -f "$WORK/android-tools-static/lpunpack" "$WORK/android-tools-static/simg2img" bin/
+
+          # otaripper
+          OR_URL="$(curl -fsSL https://api.github.com/repos/syedinsaf/otaripper/releases/latest \
+            | jq -r '.assets[] | select(.name | test("linux-static-x86_64\\.tar\\.gz$")) | .browser_download_url' | head -n 1)"
+          curl -fsSL "$OR_URL" | tar -xz -C "$WORK"
+          cp -f "$(find "$WORK" -type f -name otaripper | head -n 1)" bin/otaripper
+
+          # LineageOS ota_extractor
+          curl -fsSL "https://raw.githubusercontent.com/LineageOS/android_prebuilts_extract-tools/lineage-24.0/linux-x86/bin/ota_extractor" \
+            -o bin/ota_extractor
+
+          chmod 0755 bin/*
+
+      - name: Commit updated binaries
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add bin/ template/META-INF/com/google/android/update-binary
+          if git diff --cached --quiet; then
+            echo "All tools are already up to date."
+          else
+            git commit -m "chore: update static binaries and RapidFlasher update-binary"
+            git push
+          fi
