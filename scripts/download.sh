@@ -11,6 +11,8 @@ usage() {
 
 [[ $# -eq 2 ]] || usage
 
+SCRIPT_DIR="$(cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+
 URL="$1"
 OUT="$2"
 OUT_DIR="$(dirname "$OUT")"
@@ -38,7 +40,14 @@ aria2_fetch() {
             -d "$OUT_DIR" \
             -o "$OUT_FILE" \
             "$target_url" && return 0
+        # If extra auth headers were passed, let caller handle its own fallback
+        if (( $# > 0 )); then
+            return 1
+        fi
         log "aria2c failed, falling back to curl..."
+    fi
+    if (( $# > 0 )); then
+        return 1
     fi
     curl -fSL --retry 5 --retry-delay 2 \
         -A "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36" \
@@ -46,24 +55,27 @@ aria2_fetch() {
 }
 
 case "$URL" in
-    *gofile.io/d/*)
-        log "Detected Gofile link, resolving download URL via Gofile API..."
-        CONTENT_ID="$(echo "$URL" | sed -E 's|.*gofile\.io/d/([^/?#]+).*|\1|')"
-        TOKEN="${GOFILE_TOKEN:-}"
-        if [[ -z "$TOKEN" ]]; then
-            echo "Error: Downloading from a Gofile folder link requires a Gofile API token (set the GOFILE_TOKEN repository secret), or use a direct/Pixeldrain/GDrive/MediaFire/SourceForge/GitHub link." >&2
-            exit 1
-        fi
-        CONTENT_JSON="$(curl -fsSL \
-            -H "Authorization: Bearer ${TOKEN}" \
-            "https://api.gofile.io/contents/${CONTENT_ID}")"
-        DIRECT_URL="$(echo "$CONTENT_JSON" | jq -r '
-            [.data.children | to_entries[].value | select(.type == "file")]
-            | sort_by(.size) | reverse | .[0].link // empty
-        ')"
-        [[ -n "$DIRECT_URL" ]] || { echo "Failed to resolve file link from Gofile folder: $CONTENT_ID" >&2; exit 1; }
-        log "Downloading from Gofile..."
-        aria2_fetch "$DIRECT_URL" --header="Cookie: accountToken=${TOKEN}"
+    *gofile.io/d/*|*gofile.io/\?c=*)
+        log "Detected Gofile link, resolving via Gofile helper (GoFile-TO-GoFile engine)..."
+        GF_JSON="$(python3 "${SCRIPT_DIR}/gofile_helper.py" resolve "$URL")"
+        TOKEN="$(echo "$GF_JSON" | jq -r '.token')"
+        DIRECT_URL="$(echo "$GF_JSON" | jq -r '.link')"
+        GF_NAME="$(echo "$GF_JSON" | jq -r '.name')"
+        GF_UA="$(echo "$GF_JSON" | jq -r '.ua')"
+        [[ -n "$DIRECT_URL" && "$DIRECT_URL" != "null" ]] \
+            || { echo "Failed to resolve file link from Gofile URL: $URL" >&2; exit 1; }
+        log "Downloading from Gofile: ${GF_NAME}..."
+        aria2_fetch "$DIRECT_URL" \
+            -U "$GF_UA" \
+            --header="Cookie: accountToken=${TOKEN}" \
+            --header="Referer: https://gofile.io/" \
+            --header="Origin: https://gofile.io" \
+        || curl -fSL --retry 5 --retry-delay 2 \
+            -A "$GF_UA" \
+            -H "Cookie: accountToken=${TOKEN}" \
+            -H "Referer: https://gofile.io/" \
+            -H "Origin: https://gofile.io" \
+            -o "$OUT" "$DIRECT_URL"
         ;;
 
     *pixeldrain.com/u/*)

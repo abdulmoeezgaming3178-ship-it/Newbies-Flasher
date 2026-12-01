@@ -6,6 +6,7 @@ set -euo pipefail
 
 [[ $# -eq 1 ]] || { echo "Usage: $(basename "$0") <file_path>" >&2; exit 1; }
 
+SCRIPT_DIR="$(cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 FILE_PATH="$1"
 [[ -f "$FILE_PATH" ]] || { echo "Error: File not found: $FILE_PATH" >&2; exit 1; }
 
@@ -32,17 +33,20 @@ upload_to_endpoint() {
     curl "${curl_args[@]}"
 }
 
-log "Uploading $(basename "$FILE_PATH") to Gofile..."
-RESPONSE="$(upload_to_endpoint "https://upload.gofile.io/uploadfile" || true)"
+BEST_SERVER="$(python3 "${SCRIPT_DIR}/gofile_helper.py" best-server "${GOFILE_ZONE:-auto}" 2>/dev/null || echo "upload")"
+if [[ -n "$BEST_SERVER" && "$BEST_SERVER" != "upload" ]]; then
+    PRIMARY_URL="https://${BEST_SERVER}.gofile.io/contents/uploadfile"
+else
+    PRIMARY_URL="https://upload.gofile.io/uploadfile"
+fi
+
+log "Uploading $(basename "$FILE_PATH") to Gofile (${PRIMARY_URL})..."
+RESPONSE="$(upload_to_endpoint "$PRIMARY_URL" || true)"
 
 STATUS="$(echo "$RESPONSE" | jq -r '.status // empty' 2>/dev/null || true)"
-if [[ "$STATUS" != "ok" ]]; then
-    log "Primary edge endpoint failed, querying Gofile server list..."
-    SERVER="$(curl -fsSL "https://api.gofile.io/servers" \
-        | jq -r '([.data.servers[] | select(.zone == "na")][0].name // .data.servers[0].name) // empty')"
-    [[ -n "$SERVER" ]] || { echo "Error: Unable to retrieve Gofile server list." >&2; exit 1; }
-    log "Retrying upload via server: ${SERVER}..."
-    RESPONSE="$(upload_to_endpoint "https://${SERVER}.gofile.io/contents/uploadfile")"
+if [[ "$STATUS" != "ok" && "$PRIMARY_URL" != "https://upload.gofile.io/uploadfile" ]]; then
+    log "Selected server failed, falling back to upload.gofile.io..."
+    RESPONSE="$(upload_to_endpoint "https://upload.gofile.io/uploadfile")"
     STATUS="$(echo "$RESPONSE" | jq -r '.status // empty' 2>/dev/null || true)"
 fi
 
