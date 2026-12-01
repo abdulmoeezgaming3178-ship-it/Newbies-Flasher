@@ -51,7 +51,11 @@ jobs:
           #!/usr/bin/env bash
           exec python3 -m ziglang ar "$@"
           EOF
-          sudo chmod 0755 /usr/local/bin/zig-cc-x64 /usr/local/bin/zig-cc-arm64 /usr/local/bin/zig-ar
+          sudo tee /usr/local/bin/zig-ranlib >/dev/null <<'EOF'
+          #!/usr/bin/env bash
+          exec python3 -m ziglang ranlib "$@"
+          EOF
+          sudo chmod 0755 /usr/local/bin/zig-cc-x64 /usr/local/bin/zig-cc-arm64 /usr/local/bin/zig-ar /usr/local/bin/zig-ranlib
 
       - name: Build RapidFlasher ARM64 static update-binary
         run: |
@@ -80,8 +84,9 @@ jobs:
           ZSTD_SRC="$(find "$WORK" -maxdepth 1 -type d -name 'zstd-*' | head -n 1)"
 
           cmake -S "$ZSTD_SRC/build/cmake" -B "$WORK/zstd-x64" -G Ninja \
-            -DCMAKE_C_COMPILER="zig-cc-x64" \
-            -DCMAKE_AR="zig-ar" \
+            -DCMAKE_C_COMPILER="/usr/local/bin/zig-cc-x64" \
+            -DCMAKE_AR="/usr/local/bin/zig-ar" \
+            -DCMAKE_RANLIB="/usr/local/bin/zig-ranlib" \
             -DCMAKE_BUILD_TYPE=Release \
             -DZSTD_BUILD_PROGRAMS=ON \
             -DZSTD_BUILD_SHARED=OFF \
@@ -99,8 +104,9 @@ jobs:
           cmake -S "$ZSTD_SRC/build/cmake" -B "$WORK/zstd-arm64" -G Ninja \
             -DCMAKE_SYSTEM_NAME=Linux \
             -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
-            -DCMAKE_C_COMPILER="zig-cc-arm64" \
-            -DCMAKE_AR="zig-ar" \
+            -DCMAKE_C_COMPILER="/usr/local/bin/zig-cc-arm64" \
+            -DCMAKE_AR="/usr/local/bin/zig-ar" \
+            -DCMAKE_RANLIB="/usr/local/bin/zig-ranlib" \
             -DCMAKE_BUILD_TYPE=Release \
             -DZSTD_BUILD_PROGRAMS=ON \
             -DZSTD_BUILD_SHARED=OFF \
@@ -121,8 +127,9 @@ jobs:
           curl -fsSL "https://github.com/google/brotli/archive/refs/tags/${BROTLI_TAG}.tar.gz" | tar -xz -C "$WORK"
           BROTLI_SRC="$(find "$WORK" -maxdepth 1 -type d -name 'brotli-*' | head -n 1)"
           cmake -S "$BROTLI_SRC" -B "$WORK/brotli-build" -G Ninja \
-            -DCMAKE_C_COMPILER="zig-cc-x64" \
-            -DCMAKE_AR="zig-ar" \
+            -DCMAKE_C_COMPILER="/usr/local/bin/zig-cc-x64" \
+            -DCMAKE_AR="/usr/local/bin/zig-ar" \
+            -DCMAKE_RANLIB="/usr/local/bin/zig-ranlib" \
             -DCMAKE_BUILD_TYPE=Release \
             -DBUILD_SHARED_LIBS=OFF \
             -DCMAKE_C_FLAGS="-O3 -ffile-prefix-map=${WORK}=/build" \
