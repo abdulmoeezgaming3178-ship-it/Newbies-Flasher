@@ -41,6 +41,7 @@ jobs:
             case "$1" in
               --target=*) shift ;;
               -target) shift 2 ;;
+              -Wl,--fix-cortex-a53-843419) shift ;;
               *) args+=("$1"); shift ;;
             esac
           done
