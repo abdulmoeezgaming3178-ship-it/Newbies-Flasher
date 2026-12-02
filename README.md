@@ -16,6 +16,7 @@ High-speed GitHub Actions pipeline powered by **RapidFlasher** (native Rust mult
    - **Maintainer**: Maintainer name shown in recovery.
    - **Zst Compression**: `0` = raw/no zstd, `1` = fastest, `3` = fast default, `6` = balanced, `19` = max/slow.
    - **Zip Compression**: `0` = fastest (store), `1`-`9` = multi-threaded deflate for non-`.zst` files (`.zst` files are never re-compressed).
+   - **AVB Vbmeta**: `skip` = leave vbmeta untouched (default), `enable` = enable verity & verification, `disable` = disable verity & verification.
 4. Run the workflow — it downloads `imgs.zip` via 16-connection `aria2c` (`128 MiB` disk cache + geometric piece selection), extracts ZIP entries in parallel across all CPU cores, builds the RapidFlasher `flashable.zip` with parallel `simg2img`, multi-core `zstd`, and multi-threaded `7z` ZIP packaging, uploads to the lowest-latency **Gofile** server over HTTP/1.1 with automatic failover, and prints the download link in the workflow summary.
 
 *(Optional)* Add `GOFILE_TOKEN` and/or `GOFILE_FOLDER_ID` under **Settings → Secrets and variables → Actions** to tie uploads to your Gofile account/folder.
@@ -36,6 +37,7 @@ High-speed GitHub Actions pipeline powered by **RapidFlasher** (native Rust mult
 | `update-binary` | `ARM64` | Static | RapidFlasher (Rust `opt-level=3`, pure static `aarch64-musl`, non-UPX) |
 | `lpdump`, `lpmake` | `ARM64` | Static | Android ARM64 static partition tools |
 | `lptools` | `ARM64` | Recovery | Dynamic partition manager (`clear-cow`, `map`, `unmap`, `create`, `remove`) |
+| `avbctl` | `ARM64` | Recovery | AVB vbmeta verity & verification toggler (with built-in Rust `AVB0` header fallback) |
 | `extract.erofs`, `mkfs.erofs` | `x86_64` | Static | `erofs-utils 1.9.4` |
 | `lpunpack`, `simg2img` | `x86_64` | Static | `android-tools 36.0.1` (Android 16) |
 | `ota_extractor` | `x86_64` | Static | LineageOS `24.0` |

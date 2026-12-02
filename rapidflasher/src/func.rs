@@ -1,5 +1,5 @@
-use std::fs::{self, File};
-use std::io::{self, Read};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
@@ -96,14 +96,16 @@ pub fn exec_binary(ui: &mut RecoveryUI, binary: &str, args: &[&str]) -> Result<b
     Ok(true)
 }
 
-pub fn exec_capture(binary: &str, args: &[&str]) -> Result<String> {
+fn exec_capture_checked(binary: &str, args: &[&str]) -> Result<(bool, String)> {
     let output = Command::new(binary)
         .args(args)
         .output()
-        .context(format!("Failed to exec {}", binary))?;
+        .with_context(|| format!("Failed to exec {}", binary))?;
 
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    Ok(stdout)
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let combined = if stdout.is_empty() { stderr } else { stdout };
+    Ok((output.status.success(), combined))
 }
 
 pub fn package_extract_file(
@@ -179,48 +181,138 @@ pub fn package_flash_partition(
     Ok(())
 }
 
-pub fn disable_vbmeta(ui: &mut RecoveryUI, archive: &mut ZipArchive<File>) -> Result<()> {
-    let mut bin_path = "/system/bin/avbctl".to_string();
+fn patch_vbmeta_flags_direct(ui: &mut RecoveryUI, disable: bool) -> Result<()> {
+    let slot = get_active_slot_suffix().unwrap_or_default();
+    let raw_path = format!("/dev/block/by-name/vbmeta{}", slot);
+    let dev_path = resolve_block_path(&raw_path);
 
-    if !Path::new(&bin_path).exists() {
-        if Path::new("/sbin/avbctl").exists() {
-            bin_path = "/sbin/avbctl".to_string();
-        } else {
-            ui.ui_print("avbctl binary not found. Extracting from zip...")?;
+    let mut file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&dev_path)
+        .with_context(|| format!("Failed to open vbmeta partition: {}", dev_path))?;
 
-            let tmp_path = "/tmp/avbctl";
-            package_extract_file(archive, "META-INF/bin/avbctl", tmp_path)?;
-            let mut perms = fs::metadata(tmp_path)?.permissions();
-            perms.set_mode(0o755);
-            fs::set_permissions(tmp_path, perms)?;
+    let mut buf = [0u8; 4096];
+    file.read_exact(&mut buf)
+        .with_context(|| format!("Failed to read vbmeta header from {}", dev_path))?;
 
-            bin_path = tmp_path.to_string();
-        }
+    if &buf[0..4] != b"AVB0" {
+        bail!("Invalid vbmeta header magic on {}", dev_path);
     }
 
-    ui.ui_print("Checking AVB vbmeta status")?;
-
-    let verity = exec_capture(&bin_path, &["get-verity"])?;
-    let verification = exec_capture(&bin_path, &["get-verification"])?;
-
-    ui.ui_print(&format!("- {}", verity))?;
-    ui.ui_print(&format!("- {}", verification))?;
-    ui.ui_print(" ")?;
-
-    if verity.to_lowercase().contains("disabled") {
-        ui.ui_print("AVB vbmeta already disabled, skipping")?;
+    // AvbVBMetaImageHeader.flags is a big-endian uint32 at offset 120 (0x78):
+    // bit 0 (0x1) = HASHTREE_DISABLED, bit 1 (0x2) = VERIFICATION_DISABLED
+    let old_flags = u32::from_be_bytes([buf[120], buf[121], buf[122], buf[123]]);
+    let new_flags = if disable {
+        old_flags | 0x03
     } else {
-        ui.ui_print("Disabling AVB vbmeta")?;
+        old_flags & !0x03
+    };
 
-        let dis_verity = exec_capture(&bin_path, &["--force", "disable-verity"])?;
-        let dis_verification = exec_capture(&bin_path, &["--force", "disable-verification"])?;
-
-        ui.ui_print(&format!("- {}", dis_verity))?;
-        ui.ui_print(&format!("- {}", dis_verification))?;
-        ui.ui_print(" ")?;
+    if old_flags == new_flags {
+        let state = if disable { "disabled" } else { "enabled" };
+        ui.ui_print(&format!("AVB vbmeta already {}, skipping", state))?;
+        return Ok(());
     }
 
+    buf[120..124].copy_from_slice(&new_flags.to_be_bytes());
+    file.seek(SeekFrom::Start(0))?;
+    file.write_all(&buf)?;
+    file.sync_all()?;
+
+    let action = if disable { "Disabled" } else { "Enabled" };
+    ui.ui_print(&format!(
+        "{} AVB vbmeta directly on {} (flags: 0x{:08x} -> 0x{:08x})",
+        action, dev_path, old_flags, new_flags
+    ))?;
     Ok(())
+}
+
+fn set_vbmeta(ui: &mut RecoveryUI, archive: &mut ZipArchive<File>, disable: bool) -> Result<()> {
+    let mut extracted_tmp = false;
+    let bin_path = if Path::new("/system/bin/avbctl").exists() {
+        "/system/bin/avbctl".to_string()
+    } else if Path::new("/sbin/avbctl").exists() {
+        "/sbin/avbctl".to_string()
+    } else {
+        let tmp_path = "/tmp/avbctl";
+        if package_extract_file(archive, "META-INF/bin/avbctl", tmp_path).is_ok() {
+            if let Ok(meta) = fs::metadata(tmp_path) {
+                let mut perms = meta.permissions();
+                perms.set_mode(0o755);
+                let _ = fs::set_permissions(tmp_path, perms);
+            }
+            extracted_tmp = true;
+            tmp_path.to_string()
+        } else {
+            String::new()
+        }
+    };
+
+    let result = (|| -> Result<()> {
+        if bin_path.is_empty() {
+            return patch_vbmeta_flags_direct(ui, disable);
+        }
+
+        ui.ui_print("Checking AVB vbmeta status...")?;
+        let (v_ok, verity) = match exec_capture_checked(&bin_path, &["get-verity"]) {
+            Ok(res) => res,
+            Err(_) => return patch_vbmeta_flags_direct(ui, disable),
+        };
+        let (f_ok, verification) = match exec_capture_checked(&bin_path, &["get-verification"]) {
+            Ok(res) => res,
+            Err(_) => return patch_vbmeta_flags_direct(ui, disable),
+        };
+
+        if !v_ok || !f_ok {
+            ui.ui_print("avbctl unavailable on this recovery, patching vbmeta header directly...")?;
+            return patch_vbmeta_flags_direct(ui, disable);
+        }
+
+        ui.ui_print(&format!("- {}", verity))?;
+        ui.ui_print(&format!("- {}", verification))?;
+
+        let target_word = if disable { "disabled" } else { "enabled" };
+        let verity_done = verity.to_lowercase().contains(target_word);
+        let verify_done = verification.to_lowercase().contains(target_word);
+
+        if verity_done && verify_done {
+            ui.ui_print(&format!("AVB vbmeta already {}, skipping", target_word))?;
+            return Ok(());
+        }
+
+        let (verity_cmd, verify_cmd, verb) = if disable {
+            ("disable-verity", "disable-verification", "Disabling")
+        } else {
+            ("enable-verity", "enable-verification", "Enabling")
+        };
+
+        ui.ui_print(&format!("{} AVB vbmeta...", verb))?;
+        let (dv_ok, dv_out) = exec_capture_checked(&bin_path, &["--force", verity_cmd])?;
+        let (df_ok, df_out) = exec_capture_checked(&bin_path, &["--force", verify_cmd])?;
+
+        if !dv_ok || !df_ok {
+            ui.ui_print("avbctl write failed, falling back to direct vbmeta header patch...")?;
+            return patch_vbmeta_flags_direct(ui, disable);
+        }
+
+        ui.ui_print(&format!("- {}", dv_out.split('.').next().unwrap_or(&dv_out)))?;
+        ui.ui_print(&format!("- {}", df_out.split('.').next().unwrap_or(&df_out)))?;
+        Ok(())
+    })();
+
+    if extracted_tmp {
+        let _ = fs::remove_file("/tmp/avbctl");
+    }
+    result
+}
+
+pub fn disable_vbmeta(ui: &mut RecoveryUI, archive: &mut ZipArchive<File>) -> Result<()> {
+    set_vbmeta(ui, archive, true)
+}
+
+pub fn enable_vbmeta(ui: &mut RecoveryUI, archive: &mut ZipArchive<File>) -> Result<()> {
+    set_vbmeta(ui, archive, false)
 }
 
 pub fn get_active_slot_suffix() -> Result<String> {

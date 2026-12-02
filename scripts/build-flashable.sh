@@ -20,6 +20,7 @@ VERSION=""
 MAINTAINER=""
 ZST_LEVEL="3"
 ZIP_LEVEL="0"
+VBMETA_MODE="skip"
 DELETE_SRC=0
 
 # Known Android logical partitions inside super (AOSP, Xiaomi, OPlus, Transsion, Moto)
@@ -61,6 +62,7 @@ Options:
   --maintainer <name>      Maintainer Name (optional)
   --zst-level <0-22>       Zstd compression level (0=raw/skip zstd, 1=fastest, 3=default, 19=max)
   --zip-level <0-9>        Zip compression level (0=store/fastest, 1-9=deflate non-.zst files)
+  --vbmeta <mode>          AVB vbmeta action: skip (default), enable, or disable
   --delete-src             Delete source .img files after zstd compression to save disk
   -h, --help               Show this help
 EOF
@@ -76,6 +78,7 @@ while [[ $# -gt 0 ]]; do
         --maintainer)  MAINTAINER="$2"; shift 2 ;;
         --zst-level)   ZST_LEVEL="$2"; shift 2 ;;
         --zip-level)   ZIP_LEVEL="$2"; shift 2 ;;
+        --vbmeta)      VBMETA_MODE="$2"; shift 2 ;;
         --delete-src)  DELETE_SRC=1; shift ;;
         -h|--help)     usage; exit 0 ;;
         *)             die "Unknown option: $1" ;;
@@ -92,6 +95,10 @@ done
     || die "--zst-level must be an integer between 0 and 22 (got: $ZST_LEVEL)"
 [[ "$ZIP_LEVEL" =~ ^[0-9]$ ]] \
     || die "--zip-level must be an integer between 0 and 9 (got: $ZIP_LEVEL)"
+case "$VBMETA_MODE" in
+    skip|enable|disable) ;;
+    *) die "--vbmeta must be one of: skip, enable, disable (got: $VBMETA_MODE)" ;;
+esac
 
 for dep in zstd stat; do
     command -v "$dep" >/dev/null 2>&1 || die "Required tool not found: $dep"
@@ -258,6 +265,13 @@ mkdir -p "$META_ANDROID"
 cp -f "${TEMPLATE_DIR}/META-INF/com/google/android/update-binary" "${META_ANDROID}/update-binary"
 chmod 0755 "${META_ANDROID}/update-binary"
 
+if [[ "$VBMETA_MODE" != "skip" && -f "${TEMPLATE_DIR}/META-INF/bin/avbctl" ]]; then
+    mkdir -p "${STAGE_DIR}/META-INF/bin"
+    cp -f "${TEMPLATE_DIR}/META-INF/bin/avbctl" "${STAGE_DIR}/META-INF/bin/avbctl"
+    chmod 0755 "${STAGE_DIR}/META-INF/bin/avbctl"
+    log "Bundled avbctl for vbmeta mode: ${VBMETA_MODE}"
+fi
+
 # 5. Stage physical/boot/firmware images (hardlink = instant, 0 extra space)
 if (( ${#FOUND_PHYSICAL[@]} > 0 )); then
     mkdir -p "${STAGE_DIR}/images"
@@ -405,6 +419,9 @@ UPDATER_SCRIPT="${META_ANDROID}/updater-script"
     if [[ -n "$MAINTAINER" ]]; then
         echo "ui_print \"Maintainer : $(esc "$MAINTAINER")\""
     fi
+    if [[ "$VBMETA_MODE" != "skip" ]]; then
+        echo "ui_print \"Vbmeta     : ${VBMETA_MODE}\""
+    fi
     echo 'ui_print "============================================"'
     echo 'ui_print " "'
     echo ""
@@ -461,6 +478,18 @@ UPDATER_SCRIPT="${META_ANDROID}/updater-script"
                 echo "package_extract_file \"images/${part}.img\" \"/dev/block/by-name/${part}\${SLOT}\""
             fi
         done
+        echo ""
+    fi
+
+    if [[ "$VBMETA_MODE" == "disable" ]]; then
+        echo 'show_progress "0.95" "2"'
+        echo 'ui_print "- Disabling AVB vbmeta..."'
+        echo 'disable_vbmeta'
+        echo ""
+    elif [[ "$VBMETA_MODE" == "enable" ]]; then
+        echo 'show_progress "0.95" "2"'
+        echo 'ui_print "- Enabling AVB vbmeta..."'
+        echo 'enable_vbmeta'
         echo ""
     fi
 
