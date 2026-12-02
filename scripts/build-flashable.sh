@@ -1,10 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# ---------------------------------------------------------------------------
-# RapidFlasher Flashable ZIP Builder
-# Flashing Script By Mehraan
-# ---------------------------------------------------------------------------
+# RapidFlasher flashable ZIP builder (Flashing Script By Mehraan).
 
 SCRIPT_DIR="$(cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 REPO_ROOT="$(cd -- "${SCRIPT_DIR}/.." && pwd -P)"
@@ -203,7 +200,6 @@ get_size() {
     stat -c %s "$1" 2>/dev/null || stat -f %z "$1"
 }
 
-# 1. If payload.bin is present and no .img files exist yet, unpack it with otaripper
 if ! find "$WORK_DIR" -maxdepth 3 -name "*.img" -print -quit | grep -q .; then
     PAYLOAD_BIN="$(find "$WORK_DIR" -maxdepth 3 -name "payload.bin" -print -quit || true)"
     if [[ -n "$PAYLOAD_BIN" ]]; then
@@ -214,7 +210,6 @@ if ! find "$WORK_DIR" -maxdepth 3 -name "*.img" -print -quit | grep -q .; then
     fi
 fi
 
-# 2. Discover all .img files (supports flat or nested directories inside imgs.zip)
 declare -A IMG_MAP=()
 while IFS= read -r -d '' img_path; do
     base="$(basename "$img_path" .img)"
@@ -230,7 +225,6 @@ done < <(find "$WORK_DIR" -maxdepth 4 -not -path "${STAGE_DIR}/*" -type f -name 
 (( ${#IMG_MAP[@]} > 0 )) || die "No .img files found in $WORK_DIR"
 log "Found ${#IMG_MAP[@]} partition image(s): ${!IMG_MAP[*]}"
 
-# 3. Classify into super mode vs logical partitions mode + physical images
 USE_SUPER_IMG=0
 declare -a FOUND_LOGICAL=()
 declare -a FOUND_PHYSICAL=()
@@ -251,7 +245,6 @@ for part in "${!IMG_MAP[@]}"; do
     fi
 done
 
-# Sort arrays deterministically for clean output
 if (( ${#FOUND_LOGICAL[@]} > 0 )); then
     mapfile -t FOUND_LOGICAL < <(printf '%s\n' "${FOUND_LOGICAL[@]}" | sort)
 fi
@@ -259,7 +252,6 @@ if (( ${#FOUND_PHYSICAL[@]} > 0 )); then
     mapfile -t FOUND_PHYSICAL < <(printf '%s\n' "${FOUND_PHYSICAL[@]}" | sort)
 fi
 
-# 4. Stage RapidFlasher META-INF
 META_ANDROID="${STAGE_DIR}/META-INF/com/google/android"
 mkdir -p "$META_ANDROID"
 cp -f "${TEMPLATE_DIR}/META-INF/com/google/android/update-binary" "${META_ANDROID}/update-binary"
@@ -272,7 +264,6 @@ if [[ "$VBMETA_MODE" != "skip" && -f "${TEMPLATE_DIR}/META-INF/bin/avbctl" ]]; t
     log "Bundled avbctl for vbmeta mode: ${VBMETA_MODE}"
 fi
 
-# 5. Stage physical/boot/firmware images (hardlink = instant, 0 extra space)
 if (( ${#FOUND_PHYSICAL[@]} > 0 )); then
     mkdir -p "${STAGE_DIR}/images"
     for part in "${FOUND_PHYSICAL[@]}"; do
@@ -281,7 +272,6 @@ if (( ${#FOUND_PHYSICAL[@]} > 0 )); then
     log "Staged ${#FOUND_PHYSICAL[@]} physical/boot/firmware image(s)"
 fi
 
-# 6. Prepare super / logical partitions & compress with zstd -T0
 SUPER_IS_SPARSE=0
 declare -A LOGICAL_SIZES=()
 
@@ -299,14 +289,12 @@ if (( USE_SUPER_IMG )); then
         compress_zst "$SUPER_SRC" "${STAGE_DIR}/super.img.zst"
     fi
 elif (( ${#FOUND_LOGICAL[@]} > 0 )); then
-    # Bundle ARM64 static lptools for dynamic partition management
     mkdir -p "${STAGE_DIR}/META-INF/bin/lptools"
     cp -f "${TEMPLATE_DIR}/META-INF/bin/lptools/lpdump"  "${STAGE_DIR}/META-INF/bin/lptools/lpdump"
     cp -f "${TEMPLATE_DIR}/META-INF/bin/lptools/lpmake"  "${STAGE_DIR}/META-INF/bin/lptools/lpmake"
     cp -f "${TEMPLATE_DIR}/META-INF/bin/lptools/lptools" "${STAGE_DIR}/META-INF/bin/lptools/lptools"
     chmod 0755 "${STAGE_DIR}/META-INF/bin/lptools/"*
 
-    # Emit prep_super.sh (unmounts mounted logical partitions, clears Virtual A/B COW & opposite slot)
     cat > "${STAGE_DIR}/META-INF/bin/prep_super.sh" <<'EOF'
 #!/sbin/sh
 LPTOOLS="/tmp/lptools/lptools"
@@ -337,14 +325,12 @@ exit 0
 EOF
     chmod 0755 "${STAGE_DIR}/META-INF/bin/prep_super.sh"
 
-    # Unsparse any sparse logical images in parallel before reading raw sizes
     declare -a LOGICAL_SRCS=()
     for part in "${FOUND_LOGICAL[@]}"; do
         LOGICAL_SRCS+=("${IMG_MAP[$part]}")
     done
     unsparse_many "${LOGICAL_SRCS[@]}"
 
-    # Build dynamic_partitions_op_list in deterministic sorted order
     OP_LIST="${STAGE_DIR}/dynamic_partitions_op_list"
     echo "auto_detect_active_slot" > "$OP_LIST"
 
@@ -361,15 +347,13 @@ EOF
             log "Staged ${part}.img (${LOGICAL_SIZES[$part]} bytes, zstd skipped)"
         done
     else
-        # Sort compression queue largest-first to eliminate multi-core tail stalls
         mapfile -t COMPRESS_ORDER < <(
             for part in "${FOUND_LOGICAL[@]}"; do
                 printf '%s\t%s\n' "${LOGICAL_SIZES[$part]}" "$part"
             done | sort -rn | cut -f2
         )
 
-        # At high CPU-bound levels (>=12) on >=4 cores, run 2 concurrent zstd jobs
-        # to eliminate end-of-file thread starvation; at fast levels (<12), run zstd -T0 sequentially.
+        # High zstd levels (>=12) stall on tail blocks per file; overlap 2 jobs on >=4 cores
         if (( ZST_LEVEL >= 12 && NPROC >= 4 && ${#COMPRESS_ORDER[@]} >= 2 )); then
             PER_JOB_THREADS=$(( (NPROC + 1) / 2 ))
             log "Compressing ${#COMPRESS_ORDER[@]} partition(s) (2 parallel zstd -T${PER_JOB_THREADS} -${ZST_LEVEL} jobs, largest-first)..."
@@ -407,7 +391,6 @@ EOF
     fi
 fi
 
-# 7. Generate RapidFlasher updater-script (Flashing Script By Mehraan, NO logo)
 esc() { printf '%s' "${1//\"/\\\"}"; }
 UPDATER_SCRIPT="${META_ANDROID}/updater-script"
 {
@@ -500,7 +483,7 @@ UPDATER_SCRIPT="${META_ANDROID}/updater-script"
     echo 'ui_print "============================================"'
 } > "$UPDATER_SCRIPT"
 
-# 8. Pack final flashable.zip (multi-threaded 7z with META-INF first; never re-compress .zst)
+# Pack ZIP with META-INF first; never re-compress .zst entries
 PACK_START_TS="$(date +%s)"
 log "Packaging ${OUTPUT_ZIP} (zip level: -${ZIP_LEVEL})..."
 rm -f "$OUTPUT_ZIP"

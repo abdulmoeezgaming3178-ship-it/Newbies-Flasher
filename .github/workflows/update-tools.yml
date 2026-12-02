@@ -8,13 +8,13 @@ permissions:
 
 jobs:
   update-tools:
-    name: Build Latest Static Binaries
+    name: Build Static Binaries
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Install build dependencies & Zig musl cross-compiler
+      - name: Install build dependencies
         run: |
           set -euo pipefail
           sudo apt-get update -qq
@@ -57,7 +57,7 @@ jobs:
           EOF
           sudo chmod 0755 /usr/local/bin/zig-cc-x64 /usr/local/bin/zig-cc-arm64 /usr/local/bin/zig-ar /usr/local/bin/zig-ranlib
 
-      - name: Build RapidFlasher ARM64 static update-binary
+      - name: Build RapidFlasher update-binary (ARM64 static)
         run: |
           set -euo pipefail
           rustup target add aarch64-unknown-linux-musl
@@ -71,13 +71,12 @@ jobs:
           chmod 0755 ../template/META-INF/com/google/android/update-binary
           file ../template/META-INF/com/google/android/update-binary
 
-      - name: Build latest static zstd (x86_64 & arm64) and brotli (x86_64)
+      - name: Build static zstd (x86_64)
         run: |
           set -euo pipefail
           WORK="/tmp/tool_builds"
           mkdir -p "$WORK"
 
-          # zstd latest release (x86_64 & arm64 pure static musl, multi-threaded)
           ZSTD_TAG="$(curl -fsSL https://api.github.com/repos/meta/zstd/releases/latest | jq -r '.tag_name')"
           echo "Building zstd ${ZSTD_TAG}..."
           curl -fsSL "https://github.com/meta/zstd/archive/refs/tags/${ZSTD_TAG}.tar.gz" | tar -xz -C "$WORK"
@@ -100,76 +99,25 @@ jobs:
             -DCMAKE_EXE_LINKER_FLAGS="-static -s"
           cmake --build "$WORK/zstd-x64" --target zstd -j"$(nproc)"
           cp -f "$WORK/zstd-x64/programs/zstd" bin/zstd
-
-          cmake -S "$ZSTD_SRC/build/cmake" -B "$WORK/zstd-arm64" -G Ninja \
-            -DCMAKE_SYSTEM_NAME=Linux \
-            -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
-            -DCMAKE_C_COMPILER="/usr/local/bin/zig-cc-arm64" \
-            -DCMAKE_AR="/usr/local/bin/zig-ar" \
-            -DCMAKE_RANLIB="/usr/local/bin/zig-ranlib" \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DZSTD_BUILD_PROGRAMS=ON \
-            -DZSTD_BUILD_SHARED=OFF \
-            -DZSTD_BUILD_STATIC=ON \
-            -DZSTD_BUILD_TESTS=OFF \
-            -DZSTD_MULTITHREAD_SUPPORT=ON \
-            -DZSTD_ZLIB_SUPPORT=OFF \
-            -DZSTD_LZMA_SUPPORT=OFF \
-            -DZSTD_LZ4_SUPPORT=OFF \
-            -DCMAKE_C_FLAGS="-O3 -ffile-prefix-map=${WORK}=/build" \
-            -DCMAKE_EXE_LINKER_FLAGS="-static -s"
-          cmake --build "$WORK/zstd-arm64" --target zstd -j"$(nproc)"
-          cp -f "$WORK/zstd-arm64/programs/zstd" bin/zstd-arm64
-
-          # brotli latest release (x86_64 static musl)
-          BROTLI_TAG="$(curl -fsSL https://api.github.com/repos/google/brotli/releases/latest | jq -r '.tag_name')"
-          echo "Building brotli ${BROTLI_TAG}..."
-          curl -fsSL "https://github.com/google/brotli/archive/refs/tags/${BROTLI_TAG}.tar.gz" | tar -xz -C "$WORK"
-          BROTLI_SRC="$(find "$WORK" -maxdepth 1 -type d -name 'brotli-*' | head -n 1)"
-          cmake -S "$BROTLI_SRC" -B "$WORK/brotli-build" -G Ninja \
-            -DCMAKE_C_COMPILER="/usr/local/bin/zig-cc-x64" \
-            -DCMAKE_AR="/usr/local/bin/zig-ar" \
-            -DCMAKE_RANLIB="/usr/local/bin/zig-ranlib" \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DBUILD_SHARED_LIBS=OFF \
-            -DCMAKE_C_FLAGS="-O3 -ffile-prefix-map=${WORK}=/build" \
-            -DCMAKE_EXE_LINKER_FLAGS="-static -s"
-          cmake --build "$WORK/brotli-build" --target brotli -j"$(nproc)"
-          cp -f "$WORK/brotli-build/brotli" bin/brotli
-
-          chmod 0755 bin/zstd bin/zstd-arm64 bin/brotli
-          file bin/zstd bin/zstd-arm64 bin/brotli
+          chmod 0755 bin/zstd
+          file bin/zstd
           ./bin/zstd --version
-          ./bin/brotli --version
 
-      - name: Update upstream prebuilt tools (erofs-tools, android-tools-static, otaripper, ota_extractor)
+      - name: Update simg2img and otaripper
         run: |
           set -euo pipefail
           WORK="/tmp/prebuilt_updates"
-          mkdir -p "$WORK/erofs"
+          mkdir -p "$WORK"
 
-          # erofs-tools
-          EROFS_URL="$(curl -fsSL https://api.github.com/repos/sekaiacg/erofs-tools/releases/latest \
-            | jq -r '.assets[] | select(.name | test("Linux_x86_64\\.zip$")) | .browser_download_url' | head -n 1)"
-          curl -fsSL "$EROFS_URL" -o "$WORK/erofs.zip"
-          unzip -oqj "$WORK/erofs.zip" -d "$WORK/erofs"
-          cp -f "$WORK/erofs/extract.erofs" "$WORK/erofs/mkfs.erofs" bin/
-
-          # android-tools-static (lpunpack, simg2img)
           AT_URL="$(curl -fsSL https://api.github.com/repos/meator/android-tools-static/releases/latest \
             | jq -r '.assets[] | select(.name == "android-tools-static-linux-standardlayout-extra-x86_64.tar.gz") | .browser_download_url')"
           curl -fsSL "$AT_URL" | tar -xz -C "$WORK"
-          cp -f "$WORK/android-tools-static/lpunpack" "$WORK/android-tools-static/simg2img" bin/
+          cp -f "$WORK/android-tools-static/simg2img" bin/simg2img
 
-          # otaripper
           OR_URL="$(curl -fsSL https://api.github.com/repos/syedinsaf/otaripper/releases/latest \
             | jq -r '.assets[] | select(.name | test("linux-static-x86_64\\.tar\\.gz$")) | .browser_download_url' | head -n 1)"
           curl -fsSL "$OR_URL" | tar -xz -C "$WORK"
           cp -f "$(find "$WORK" -type f -name otaripper | head -n 1)" bin/otaripper
-
-          # LineageOS ota_extractor
-          curl -fsSL "https://raw.githubusercontent.com/LineageOS/android_prebuilts_extract-tools/lineage-24.0/linux-x86/bin/ota_extractor" \
-            -o bin/ota_extractor
 
           chmod 0755 bin/*
 
@@ -182,6 +130,6 @@ jobs:
           if git diff --cached --quiet; then
             echo "All tools are already up to date."
           else
-            git commit -m "chore: update static binaries and RapidFlasher update-binary"
+            git commit -m "chore: update static binaries and update-binary"
             git push
           fi

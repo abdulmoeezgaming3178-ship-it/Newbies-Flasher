@@ -62,7 +62,7 @@ jobs:
           set -euo pipefail
           chmod +x bin/* scripts/*.sh template/META-INF/com/google/android/update-binary template/META-INF/bin/avbctl template/META-INF/bin/lptools/*
 
-          # Only free runner disk space if less than 30 GB is available (avoids wasting ~3 min on 145 GB runners)
+          # Free disk space only if under 30 GB available
           AVAIL_GB="$(df -BG --output=avail /tmp | tail -n 1 | tr -dc '0-9')"
           CLEANUP_PID=""
           if (( AVAIL_GB < 30 )); then
@@ -83,7 +83,7 @@ jobs:
           fi
           df -h /tmp
 
-      - name: Extract IMGS archive (parallel multi-core)
+      - name: Extract IMGS archive
         run: |
           set -euo pipefail
           ./scripts/extract.sh /tmp/rf_work/imgs_archive /tmp/rf_work/imgs --delete-src
@@ -143,7 +143,7 @@ jobs:
         run: |
           HUMAN_SIZE="$(numfmt --to=iec-i --suffix=B "$FILE_SIZE" 2>/dev/null || echo "${FILE_SIZE} bytes")"
           {
-            echo "## Flashing Script By Mehraan — Build Complete"
+            echo "## Flashing Script By Mehraan - Build Complete"
             echo ""
             echo "| Field | Value |"
             echo "| :--- | :--- |"

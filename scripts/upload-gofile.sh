@@ -1,10 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Ultra-fast, fault-tolerant Gofile uploader.
-# Probes Gofile storage nodes by warm RTT, uploads over HTTP/1.1 + TCP_NODELAY
-# (avoiding HTTP/2 flow-control throttling on multi-GB uploads), and automatically
-# fails over across the top 3 lowest-latency servers + upload.gofile.io.
+# Uploads a file to the lowest-latency Gofile server over HTTP/1.1 with failover.
 # Optional env vars: GOFILE_TOKEN, GOFILE_FOLDER_ID, GOFILE_ZONE.
 
 [[ $# -eq 1 ]] || { echo "Usage: $(basename "$0") <file_path>" >&2; exit 1; }
@@ -45,7 +42,6 @@ upload_to_endpoint() {
     curl "${curl_args[@]}"
 }
 
-# Build ranked endpoint list: top 3 fastest storage servers + global edge fallback
 declare -a ENDPOINTS=()
 while IFS= read -r srv; do
     srv="$(printf '%s' "$srv" | tr -d '\r\n ')"
@@ -55,7 +51,6 @@ while IFS= read -r srv; do
     else
         url="https://${srv}.gofile.io/contents/uploadfile"
     fi
-    # Avoid duplicates
     dup=0
     for existing in ${ENDPOINTS[@]+"${ENDPOINTS[@]}"}; do
         [[ "$existing" == "$url" ]] && dup=1 && break

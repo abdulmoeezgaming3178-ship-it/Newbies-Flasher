@@ -1,10 +1,5 @@
 #!/usr/bin/env python3
-"""Gofile helper adapted from sheikhmehraann/GoFile-TO-GoFile.
-
-Uses Python stdlib + Node.js (preinstalled on GitHub runners) to:
-  1. Resolve direct download URL + guest token for any gofile.io/d/<id> link in parallel.
-  2. Probe Gofile storage servers in parallel (warm-RTT) to pick the fastest upload endpoints.
-"""
+"""Gofile link resolver and server latency prober (uses stdlib + node)."""
 
 import http.client
 import json
@@ -174,7 +169,6 @@ def cmd_resolve(link: str) -> None:
     cid = extract_content_id(link)
     env_token = os.getenv("GOFILE_TOKEN", "").strip()
 
-    # Fetch guest token and wt.obf.js concurrently to cut startup latency in half
     with ThreadPoolExecutor(max_workers=2) as pool:
         wt_fut = pool.submit(fetch_wt_js, False)
         tok_fut = None if env_token else pool.submit(create_guest_token)
@@ -199,7 +193,6 @@ def probe_server(name: str):
         resp = conn.getresponse()
         resp.read()
         first_ms = (time.perf_counter() - t0) * 1000.0
-        # Measure warm RTT on the reused TLS socket when possible
         try:
             t1 = time.perf_counter()
             conn.request("HEAD", "/", headers={"User-Agent": USER_AGENT, "Connection": "close"})
