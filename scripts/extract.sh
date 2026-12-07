@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Fastest multi-core archive extractor for ROM / IMGS packages.
-# Extracts multi-file ZIP archives in parallel across all CPU cores (largest-first),
-# with automatic fallback to multi-threaded 7z for non-standard compression methods.
+# Extracts ROM/IMGS archives; unpacks multi-file ZIPs in parallel.
 
 usage() {
     echo "Usage: $(basename "$0") <archive_path> <dest_dir> [--delete-src]" >&2
@@ -52,14 +50,13 @@ except Exception:
 if len(infos) < 2:
     sys.exit(2)
 
-# Only use parallel unzip for standard Store (0) / Deflate (8) entries without glob characters
+# Store (0) / Deflate (8) only, skip names with glob characters
 for i in infos:
     if i.compress_type not in (0, 8):
         sys.exit(2)
     if any(ch in i.filename for ch in "*?[]\\") or i.filename.startswith("/") or ".." in i.filename.split("/"):
         sys.exit(2)
 
-# Pre-create directories once to prevent race conditions across parallel unzip workers
 dirs = set()
 for i in infos:
     parent = os.path.dirname(i.filename)
@@ -68,7 +65,6 @@ for i in infos:
 for d in dirs:
     os.makedirs(d, exist_ok=True)
 
-# Largest-first scheduling maximizes multi-core utilization across huge .img files
 infos.sort(key=lambda i: i.file_size, reverse=True)
 workers = min(len(infos), max(2, os.cpu_count() or 4))
 print(f"[extract] Extracting {len(infos)} ZIP entries in parallel across {workers} CPU cores...", flush=True)

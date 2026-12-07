@@ -146,6 +146,9 @@ fn main() -> Result<()> {
             "disable_vbmeta" => {
                 crate::func::disable_vbmeta(&mut ui, &mut archive)?;
             }
+            "enable_vbmeta" => {
+                crate::func::enable_vbmeta(&mut ui, &mut archive)?;
+            }
             "set_slot" => {
                 let slot = args.first().cloned().unwrap_or_else(|| "0".to_string());
                 set_slot(&mut ui, &slot)?;

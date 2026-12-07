@@ -34,6 +34,15 @@ on:
         required: true
         default: "0"
         type: string
+      vbmeta:
+        description: "AVB Vbmeta (skip=unchanged, enable=enable verity & verification, disable=disable verity & verification)"
+        required: true
+        default: "skip"
+        type: choice
+        options:
+          - skip
+          - enable
+          - disable
 
 jobs:
   build:
@@ -51,9 +60,9 @@ jobs:
           GOFILE_TOKEN: ${{ secrets.GOFILE_TOKEN }}
         run: |
           set -euo pipefail
-          chmod +x bin/* scripts/*.sh template/META-INF/com/google/android/update-binary template/META-INF/bin/lptools/*
+          chmod +x bin/* scripts/*.sh template/META-INF/com/google/android/update-binary template/META-INF/bin/avbctl template/META-INF/bin/lptools/*
 
-          # Only free runner disk space if less than 30 GB is available (avoids wasting ~3 min on 145 GB runners)
+          # Free disk space only if under 30 GB available
           AVAIL_GB="$(df -BG --output=avail /tmp | tail -n 1 | tr -dc '0-9')"
           CLEANUP_PID=""
           if (( AVAIL_GB < 30 )); then
@@ -74,7 +83,7 @@ jobs:
           fi
           df -h /tmp
 
-      - name: Extract IMGS archive (parallel multi-core)
+      - name: Extract IMGS archive
         run: |
           set -euo pipefail
           ./scripts/extract.sh /tmp/rf_work/imgs_archive /tmp/rf_work/imgs --delete-src
@@ -88,6 +97,7 @@ jobs:
           MAINTAINER: ${{ inputs.maintainer }}
           ZST_LEVEL: ${{ inputs.zst_compression }}
           ZIP_LEVEL: ${{ inputs.zip_compression }}
+          VBMETA_MODE: ${{ inputs.vbmeta }}
         run: |
           set -euo pipefail
           SAFE_CODE="$(printf '%s' "$CODENAME" | tr ' ,/' '---' | tr -cd 'A-Za-z0-9._-')"
@@ -103,6 +113,7 @@ jobs:
             --maintainer "$MAINTAINER" \
             --zst-level "$ZST_LEVEL" \
             --zip-level "$ZIP_LEVEL" \
+            --vbmeta "$VBMETA_MODE" \
             --delete-src
 
           echo "zip_path=${OUT_ZIP}" >> "$GITHUB_OUTPUT"
@@ -124,6 +135,7 @@ jobs:
           MAINTAINER: ${{ inputs.maintainer }}
           ZST_LEVEL: ${{ inputs.zst_compression }}
           ZIP_LEVEL: ${{ inputs.zip_compression }}
+          VBMETA_MODE: ${{ inputs.vbmeta }}
           DL_URL: ${{ steps.upload.outputs.download_url }}
           FILE_NAME: ${{ steps.upload.outputs.file_name }}
           FILE_SIZE: ${{ steps.upload.outputs.file_size }}
@@ -131,7 +143,7 @@ jobs:
         run: |
           HUMAN_SIZE="$(numfmt --to=iec-i --suffix=B "$FILE_SIZE" 2>/dev/null || echo "${FILE_SIZE} bytes")"
           {
-            echo "## Flashing Script By Mehraan — Build Complete"
+            echo "## Flashing Script By Mehraan - Build Complete"
             echo ""
             echo "| Field | Value |"
             echo "| :--- | :--- |"
@@ -141,6 +153,7 @@ jobs:
             echo "| **Maintainer** | ${MAINTAINER} |"
             echo "| **Zstd Compression** | \`-${ZST_LEVEL}\` |"
             echo "| **Zip Compression** | \`-${ZIP_LEVEL}\` |"
+            echo "| **Vbmeta** | \`${VBMETA_MODE}\` |"
             echo "| **File** | \`${FILE_NAME}\` (${HUMAN_SIZE}) |"
             echo "| **MD5** | \`${FILE_MD5}\` |"
             echo "| **Gofile Link** | ${DL_URL} |"

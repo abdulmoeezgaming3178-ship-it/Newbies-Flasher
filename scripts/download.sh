@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Ultra-fast universal downloader supporting direct URLs, Gofile, Pixeldrain,
-# MediaFire, Google Drive, Dropbox, SourceForge, and Mega.nz.
+# Downloads an archive from a direct URL or supported file host.
 
 usage() {
     echo "Usage: $(basename "$0") <url> <output_file>" >&2
